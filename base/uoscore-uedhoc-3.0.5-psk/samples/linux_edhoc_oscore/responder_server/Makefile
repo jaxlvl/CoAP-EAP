@@ -77,8 +77,7 @@ C_INCLUDES += -I../../../inc/
 C_INCLUDES += -I../../common/
 C_INCLUDES += -I../../../test_vectors/ 
 C_INCLUDES += -I../../../externals/cantcoap/ 
-C_INCLUDES += -I../../../externals/zcbor/include
-C_INCLUDES += -I../../../samples/linux_edhoc_oscore/ #include para COAP_EAP_ERROR.h 
+C_INCLUDES += -I../../../externals/zcbor/include 
 
 # Crypto engine dependent includes
 ifeq ($(findstring COMPACT25519,$(CRYPTO_ENGINE)),COMPACT25519) 
