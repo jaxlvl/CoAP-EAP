@@ -39,3 +39,4 @@ build_reports
 .vscode
 *.cproject
 *.project
+trazas/
