@@ -24,9 +24,11 @@ extern "C" {
 //#include "oscore.h"
 #include "edhoc.h"
 #include "sock.h"
+#include "eap-peer.h"
 }
 #include "cantcoap.h"
 #include <COAP_EAP_ERROR.h>
+
 
 #define USE_IPV4
 #define MAXLINE 1024
@@ -392,6 +394,10 @@ int main()
 		LOG_ERROR(err);
 		return -1;
 	}
+
+	eapRestart = TRUE;
+	eap_peer_sm_step(NULL); //paso inicial sin mensaje
+	printf("[EAP] State machine inicializada\n");
 
 	//buffers 
 	uint8_t tx_buffer[MAXLINE];
