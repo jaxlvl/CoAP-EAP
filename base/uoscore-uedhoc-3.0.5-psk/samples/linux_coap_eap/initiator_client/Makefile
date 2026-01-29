@@ -27,6 +27,7 @@ BUILD_DIR = build
 # libusocore-uedhoc path
 USOCORE_UEDHOC_PATH = ../../../
 USOCORE_UEDHOC_BUILD_PATH = $(USOCORE_UEDHOC_PATH)build
+EAP_SM_PATH = ../peer_state_machine
 
 ifeq ($(ARCH_32_ONLY), 1)
 # build for 32 bit x68 
@@ -54,6 +55,7 @@ C_SOURCES += src/_entropy.c
 C_SOURCES += $(wildcard ../../common/*.c)
 C_SOURCES += $(wildcard ../../../externals/zcbor/src/*.c)
 C_SOURCES += $(wildcard ../../../test_vectors/*.c)
+C_SOURCES += $(wildcard $(EAP_SM_PATH)/*.c)
 
 # Crypto engine dependent source files
 ifeq ($(findstring COMPACT25519,$(CRYPTO_ENGINE)),COMPACT25519) 
@@ -76,6 +78,7 @@ C_INCLUDES += -I../../../test_vectors/
 C_INCLUDES += -I../../../externals/cantcoap/ 
 C_INCLUDES += -I../../../externals/zcbor/include
 C_INCLUDES += -I../../../samples/linux_coap_eap/ #include para COAP_EAP_ERROR.h 
+C_INCLUDES += -I../peer_state_machine/
 
 # Crypto engine dependent includes
 ifeq ($(findstring COMPACT25519,$(CRYPTO_ENGINE)),COMPACT25519) 
