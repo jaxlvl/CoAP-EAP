@@ -144,7 +144,7 @@ void update_uri_session(coap_eap_session *session){
  * @retval	código de error CoAP-EAP
  */
 enum coap_eap_err tx(void *sock, struct byte_array *data, CoapPDU::Type coapType, 
-		CoapPDU::Code coapCode, uint16_t mid, uint32_t *token, uint8_t* location_path, char *uri, bool add_no_response)
+		CoapPDU::Code coapCode, uint16_t mid, uint32_t *token, uint8_t* location_path, char *uri, bool add_no_response, bool isCoaoEAP)
 {
 
 	if (!sock || !data) {
@@ -158,6 +158,7 @@ enum coap_eap_err tx(void *sock, struct byte_array *data, CoapPDU::Type coapType
 	pdu->setType(coapType);
 	pdu->setCode(coapCode);
 	pdu->setMessageID(mid);
+	if(isCoaoEAP) pdu->setContentFormat((CoapPDU::ContentFormat)269);  // application/coap-eap
 
 	if(token!=NULL){
 		if (pdu->setToken((uint8_t *)token,  sizeof(*token))!=0){
@@ -230,7 +231,8 @@ enum coap_eap_err tx_trigger(coap_eap_session *session)
 	                           &session->local_token,
 	                           NULL,                // No Location-Path en trigger
 	                           COAP_EAP_URI,        // URI: .well-known/coap-eap
-	                           true);               // Con No-Response
+	                           true,				// Con No-Response
+							   false);              //no cont-type application/coap-eap
 
 	if (err == ok) {
 		session->local_mid++;       // aunque no haría falta ahora, así aseguramos distinto para una vez autenticado
@@ -269,7 +271,8 @@ enum coap_eap_err tx_n(coap_eap_session *session, byte_array * data)
 	                           &session->token,
 	                           (uint8_t*)session->next_uri,    // Location-Path
 	                           NULL,        				// No URI
-	                           false);		                // Sin	No-Response
+	                           false,						// Sin	No-Response
+							   true);		                // con cont-type coap-eap
 	
 	if (err == ok) {
 		session->local_mid++;       // aunque no haría falta, así aseguramos distinto para una vez autenticado
@@ -304,7 +307,8 @@ enum coap_eap_err tx_changed(coap_eap_session *session, byte_array *data)
 	                           &session->token,
 	                           NULL,                // No Location-Path
 	                           NULL,        		// no URI
-	                           false);              // Sin No-Response
+	                           false,				// Sin No-Response
+							   false);              //sin cont-type coap-eap
 
 	if (err == ok) {
 		session->ready=false;
@@ -416,20 +420,31 @@ int main()
 		return -1;
 	}
 
-	printf("Esperando mensaje");
+	printf("Esperando mensaje\n");
 
-	rxdata.len = sizeof(rx_buffer); //establecemos el tamaño del buffer de recep al max
 	err = rx(&session, &rxdata);
 
-	if ( err != ok ) {
-		perror("Error: No se pudo recibir respuesta\n");
+	if(err != coap_eap_ok || rxdata.len <= 0) {
+		perror("Error: Al recibir la respuesta\n");
 		LOG_ERROR(err);
+		return -1;
 	}
 
-	if(rxdata.len > 0){
-		printf("Mensaje recibido\n");
-		eapReq = TRUE;
-		//eap_peer_sm_step(rx_buffer);
+	printf("Mensaje recibido\n");
+	eapReq = TRUE;
+	eap_peer_sm_step(rxdata.ptr);
+
+	if (eapResp){
+		printf("Respuesta preparada\n");
+
+		uint16_t resp_len = NTOHS(((struct eap_msg*) eapRespData)->length);
+		txdata.ptr = eapRespData;
+		txdata.len = resp_len;
+
+		err = tx_n(&session, &txdata);
+		eapReq = FALSE;
+
+		if(err==coap_eap_ok) printf("Mensaje enviado correctamente!\n");
 	}
 
 	/*
