@@ -416,6 +416,23 @@ int main()
 		return -1;
 	}
 
+	printf("Esperando mensaje");
+
+	rxdata.len = sizeof(rx_buffer); //establecemos el tamaño del buffer de recep al max
+	err = rx(&session, &rxdata);
+
+	if ( err != ok ) {
+		perror("Error: No se pudo recibir respuesta\n");
+		LOG_ERROR(err);
+	}
+
+	if(rxdata.len > 0){
+		printf("Mensaje recibido\n");
+		eapReq = TRUE;
+		//eap_peer_sm_step(rx_buffer);
+	}
+
+	/*
 	for(int i = 1 ; i < 5; i++){
 
 		printf("Esperando mensaje %d\n", i);
@@ -464,6 +481,7 @@ int main()
 	}
 
 	printf("==== FIN INTERCAMBIO CoAP-EAP ====\n");
+	*/
 	close(session.sockfd);
 	return 0;
 }

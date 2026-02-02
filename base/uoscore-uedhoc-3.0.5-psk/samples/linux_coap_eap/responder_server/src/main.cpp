@@ -26,6 +26,9 @@ extern "C" {
 //#include "oscore.h"
 #include "edhoc.h"
 #include "sock.h"
+#include "utils/includes.h"
+#include "utils/common.h"
+#include "eap_common/eap_defs.h"
 }
 #include "cantcoap.h"
 #include <COAP_EAP_ERROR.h>
@@ -154,6 +157,7 @@ enum coap_eap_err tx(void *sock, struct byte_array *data, CoapPDU::Type coapType
 	pdu->setVersion(1);
 	pdu->setType(coapType);
 	pdu->setCode(coapCode);
+	pdu->setContentFormat((CoapPDU::ContentFormat)269);  // application/coap-eap
 	if(token != NULL) {
 		if (pdu->setToken((uint8_t *)token,  sizeof(*token))!=0){
 			delete pdu;
@@ -470,6 +474,17 @@ enum coap_eap_err rx_changed(void *sock, struct byte_array *data)
 	return err;
 }
 
+static size_t build_eap_request_identity(uint8_t *buf, uint8_t identifier)
+{
+	struct eap_hdr *eap = (struct eap_hdr *)buf;
+	eap->code = EAP_CODE_REQUEST;           // 1
+	eap->identifier = identifier;            // Secuencial
+	eap->length = htons(5);                  // 4 header + 1 type
+
+	buf[sizeof(struct eap_hdr)] = EAP_TYPE_IDENTITY;  // Type = 1
+
+	return 5;  // Total: 5 bytes
+}
 
 
 int main()
@@ -501,13 +516,21 @@ int main()
 	rxdata.len = sizeof(rx_buffer);
 	err = rx_trigger(&sockfd, &rxdata);
 
+	
 	if (err != coap_eap_ok) {
 		perror("Error: Recibiendo Trigger 0\n");
 		LOG_ERROR(err);
 		return -1;
 	}
 
+	printf("Enviando EAP-Req/Id");
+	uint8_t eap_id = 1;  // Identificador inicial
+	txdata.len = build_eap_request_identity(tx_buffer, eap_id);
+	err = tx_n(&sockfd, &txdata);
+	if (err == coap_eap_ok) printf("Enviado correctamente");
+	err = rx_ack_n(&sockfd, &rxdata);
 
+	/*
 	printf("\n==== INICIANDO INTERCAMBIO CoAP-EAP ====\n");
 
 	for(int i = 1; i < 5 ; i++){
@@ -554,6 +577,7 @@ int main()
 		sleep(1);
 	}
 	printf("\n==== FIN INTERCAMBIO CoAP-EAP ====\n");
+	*/
 	close(sockfd);
 	return 0;
 }

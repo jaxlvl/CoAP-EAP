@@ -24,9 +24,11 @@ TARGET = responder_server
 # build path
 BUILD_DIR = build
 
+
 # libusocore-uedhoc path
 USOCORE_UEDHOC_PATH = ../../../
 USOCORE_UEDHOC_BUILD_PATH = $(USOCORE_UEDHOC_PATH)build
+HOSTAP_PATH = ../hostap_2_11_dev_NO_EAP-EDHOC/src
 
 ifeq ($(ARCH_32_ONLY), 1)
 # build for 32 bit x68 
@@ -50,11 +52,49 @@ CPP_SOURCES += ../../../externals/cantcoap/cantcoap.cpp
 # todo clean up this
 $(shell mv ../../../externals/compact25519/src/c25519/sha512.c ../../../externals/compact25519/src/c25519/_sha512.c )
 $(shell mv ../../../externals/tinycrypt/lib/source/sha256.c ../../../externals/tinycrypt/lib/source/tc_sha256.c )
+$(shell mv ../hostap_2_11_dev_NO_EAP-EDHOC/src/crypto/sha1.c ../hostap_2_11_dev_NO_EAP-EDHOC/src/crypto/hostap_sha1.c  )
 
 C_SOURCES += src/_entropy.c
 C_SOURCES += $(wildcard ../../common/*.c)
 C_SOURCES += $(wildcard ../../../externals/zcbor/src/*.c)
 C_SOURCES += $(wildcard ../../../test_vectors/*.c)
+
+# === HOSTAP SOURCES ===
+# Utils
+C_SOURCES += $(HOSTAP_PATH)/utils/common.c
+C_SOURCES += $(HOSTAP_PATH)/utils/wpa_debug.c
+C_SOURCES += $(HOSTAP_PATH)/utils/wpabuf.c
+C_SOURCES += $(HOSTAP_PATH)/utils/os_unix.c
+
+# Crypto (implementación interna AES para EAP-PSK)
+C_SOURCES += $(HOSTAP_PATH)/crypto/aes-internal.c
+C_SOURCES += $(HOSTAP_PATH)/crypto/aes-internal-enc.c
+C_SOURCES += $(HOSTAP_PATH)/crypto/aes-omac1.c
+C_SOURCES += $(HOSTAP_PATH)/crypto/aes-eax.c
+C_SOURCES += $(HOSTAP_PATH)/crypto/aes-ctr.c
+C_SOURCES += $(HOSTAP_PATH)/crypto/aes-encblock.c
+C_SOURCES += $(HOSTAP_PATH)/crypto/random.c
+# SHA1 (requerido por random.c)
+C_SOURCES += $(HOSTAP_PATH)/crypto/hostap_sha1.c
+C_SOURCES += $(HOSTAP_PATH)/crypto/sha1-internal.c
+C_SOURCES += $(HOSTAP_PATH)/crypto/sha1-prf.c 
+
+# EAP Common
+C_SOURCES += $(HOSTAP_PATH)/eap_common/eap_common.c
+C_SOURCES += $(HOSTAP_PATH)/eap_common/eap_psk_common.c
+
+# EAP Server
+C_SOURCES += $(HOSTAP_PATH)/eap_server/eap_server.c
+C_SOURCES += $(HOSTAP_PATH)/eap_server/eap_server_methods.c
+C_SOURCES += $(HOSTAP_PATH)/eap_server/eap_server_psk.c
+C_SOURCES += $(HOSTAP_PATH)/eap_server/eap_server_identity.c
+
+C_SOURCES += src/hostap_stubs.c
+
+# EAP server callbacks for hostAP integration
+#C_SOURCES += src/eap_server_callbacks.c
+
+# === HOSTAP SOURCES ===
 
 # Crypto engine dependent source files
 ifeq ($(findstring COMPACT25519,$(CRYPTO_ENGINE)),COMPACT25519) 
@@ -80,6 +120,14 @@ C_INCLUDES += -I../../../externals/cantcoap/
 C_INCLUDES += -I../../../externals/zcbor/include
 C_INCLUDES += -I../../../samples/linux_coap_eap/ #include para COAP_EAP_ERROR.h 
 
+# === HOSTAP INCLUDES ===
+C_INCLUDES += -I$(HOSTAP_PATH)
+C_INCLUDES += -I$(HOSTAP_PATH)/utils
+C_INCLUDES += -I$(HOSTAP_PATH)/crypto
+C_INCLUDES += -I$(HOSTAP_PATH)/eap_common
+C_INCLUDES += -I$(HOSTAP_PATH)/eap_server
+C_INCLUDES += -I$(HOSTAP_PATH)/common
+
 # Crypto engine dependent includes
 ifeq ($(findstring COMPACT25519,$(CRYPTO_ENGINE)),COMPACT25519) 
 C_INCLUDES += -I../../../externals/compact25519/src/c25519/ 
@@ -101,6 +149,14 @@ endif
 # make PRINT_ARRAY macro usable in the main file
 C_DEFS += -DDEBUG_PRINT
 C_DEFS += -DLINUX_SOCKETS
+
+# === HOSTAP DEFINES ===
+C_DEFS += -DEAP_SERVER
+C_DEFS += -DEAP_SERVER_PSK
+C_DEFS += -DEAP_SERVER_IDENTITY
+C_DEFS += -DCONFIG_INTERNAL_AES
+#C_DEFS += -DOS_NO_C_LIB_DEFINES
+C_DEFS += -DCONFIG_CRYPTO_INTERNAL
 
 # Linked libraries
 LD_LIBRARY_PATH += -L$(USOCORE_UEDHOC_BUILD_PATH)
