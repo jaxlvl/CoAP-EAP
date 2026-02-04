@@ -41,3 +41,9 @@ build_reports
 *.project
 trazas/
 .github/
+# FreeRADIUS build artifacts
+base/freeRADIUS/freeradius-server-*/Make.inc
+base/freeRADIUS/freeradius-server-*/raddb/radiusd.conf
+base/freeRADIUS/freeradius-server-*/raddb/radrelay.conf
+base/freeRADIUS/freeradius-server-*/src/modules/**/config.report
+base/freeRADIUS/freeradius-server-*/src/modules/**/config.h
