@@ -29,6 +29,11 @@ extern "C" {
 #include "utils/includes.h"
 #include "utils/common.h"
 #include "eap_common/eap_defs.h"
+
+#include "radius/radius.h"
+#include "radius/radius_client.h"
+#include "utils/wpabuf.h"
+#include "utils/eloop.h"
 }
 #include "cantcoap.h"
 #include <COAP_EAP_ERROR.h>
@@ -36,12 +41,32 @@ extern "C" {
 #define USE_IPV4
 #define MAXLINE 1024
 
-// Estado intercambio 
-static uint16_t mid = 123;
-static uint32_t token = 200;
-static uint32_t msg_counter = 1;
-static char next_uri[64] = {0};
-static bool trigger_received = false;
+/**
+ * @brief Contexto de sesión CoAP-EAP para el Responder (EAP authenticator)
+ */
+struct auth_session {
+    // Estado CoAP
+    int sockfd;
+    uint16_t mid;
+    uint32_t token;
+    uint32_t msg_counter;
+    char next_uri[64];
+    bool trigger_received;
+
+	uint8_t eap_id;
+    
+    // RADIUS
+    struct hostapd_radius_servers *radius_conf;
+    u8 radius_identifier;
+    struct radius_msg *last_recv_radius;
+    struct in_addr own_ip_addr;
+    u8 peer_mac_addr[6];
+    int radius_access_accept_received;
+    int radius_access_reject_received;
+	u8 msk[64];        // PMK_LEN = 32, pero MSK puede ser 64
+    size_t msk_len;
+};
+
 
 #ifdef USE_IPV6
 struct sockaddr_in6 client_addr;
@@ -62,6 +87,48 @@ socklen_t client_addr_len;
     printf("[ERR] (%d)\n", err)
 #endif
 
+/**
+* @brief Inicializa la estructura de sesión con valores por defecto
+* @param session Puntero a la estructura de sesión a inicializar
+* @param sockfd Descriptor del socket ya creado
+*/
+void init_session(struct auth_session *session, int sockfd)
+{
+	if (!session) {
+		return;
+	}
+
+	// Limpiar toda la estructura
+	memset(session, 0, sizeof(struct auth_session));
+
+	// Campos CoAP
+	session->sockfd = sockfd;
+	session->mid = 123;                    
+	session->token = 200;                  
+	session->msg_counter = 1;              
+	session->trigger_received = false;
+
+	// URI inicial (siguiente mensaje será /a/eap/1)
+	snprintf(session->next_uri, sizeof(session->next_uri),
+			"/a/eap/%u", session->msg_counter);
+
+	session->eap_id=1;
+
+	// Campos RADIUS
+	session->radius_conf = NULL;           // Se inicializa en init_radius()
+	session->radius_identifier = 0;        // Se asigna dinámicamente
+	session->last_recv_radius = NULL;
+
+	// IP propia del NAS
+	inet_aton("127.0.0.1", &session->own_ip_addr);
+
+	// Flags de resultado RADIUS
+	session->radius_access_accept_received = 0;
+	session->radius_access_reject_received = 0;
+
+	session->msk_len = 0;
+	memset(session->msk, 0, sizeof(session->msk));
+}
 
 /**
  * @brief	Initializes socket for CoAP server.
@@ -196,21 +263,21 @@ enum coap_eap_err tx(void *sock, struct byte_array *data, CoapPDU::Type coapType
  * @param data Payload del mensaje
  * @retval Código de error CoAP-EAP
  */
-enum coap_eap_err tx_n(void *sock, struct byte_array *data)
+enum coap_eap_err tx_n(struct auth_session *session,struct byte_array *data)
 {
-	if (!trigger_received) {
+	if (!session->trigger_received) {
 		printf("[ERROR] No se puede enviar sin haber recibido Trigger 0\n");
 		return coap_eap_trigger_invalid;
 	}
 
-	printf("\n--- Enviando POST (Mensaje %u) a %s ---\n", msg_counter, next_uri);
+	printf("\n--- Enviando POST (Mensaje %u) a %s ---\n", session->msg_counter, session->next_uri);
 	
-	enum coap_eap_err err = tx(sock, data, 
+	enum coap_eap_err err = tx(&session->sockfd, data, 
 	                            CoapPDU::COAP_CONFIRMABLE,
 	                            CoapPDU::COAP_POST,
-	                            mid,
-	                            &token,
-	                            next_uri);
+	                            session->mid,
+	                            &session->token,
+	                            session->next_uri);
 
 	return err;
 }
@@ -221,21 +288,21 @@ enum coap_eap_err tx_n(void *sock, struct byte_array *data)
  * @param data Payload del mensaje
  * @retval Código de error CoAP-EAP
  */
-enum coap_eap_err tx_success(void *sock, struct byte_array *data)
+enum coap_eap_err tx_success(struct auth_session *session,struct byte_array *data)
 {
-	if (!trigger_received) {
+	if (!session->trigger_received) {
 		printf("[ERROR] No se puede enviar sin haber recibido Trigger 0\n");
 		return coap_eap_trigger_invalid;
 	}
 
-	printf("\n--- Enviando Success a %s ---\n", next_uri);
+	printf("\n--- Enviando Success a %s ---\n", session->next_uri);
 	
-	enum coap_eap_err err = tx(sock, data, 
+	enum coap_eap_err err = tx(&session->sockfd, data, 
 	                            CoapPDU::COAP_CONFIRMABLE,
 	                            CoapPDU::COAP_POST,
-	                            mid,
-	                            &token,
-	                            next_uri);
+	                            session->mid,
+	                            &session->token,
+	                            session->next_uri);
 	
 	return err;
 }
@@ -340,13 +407,13 @@ enum coap_eap_err rx(void *sock, struct byte_array *data, uint16_t *r_id,
  * @param	data buffer donde almacenar el payload recibido
  * @retval	Código de error CoAP-EAP
  */
-enum coap_eap_err rx_trigger(void *sock, struct byte_array *data)
+enum coap_eap_err rx_trigger(struct auth_session *session,struct byte_array *data)
 {
 	printf("--- Esperando Trigger 0 del Initiator... ---\n");
 	CoapPDU::Code code_recv;
 	CoapPDU::Type type_recv;
 	//como será no-response y NON, no necesitamos su id ni token
-	enum coap_eap_err err = rx(sock, data, NULL, NULL, NULL, NULL, 0, &code_recv, &type_recv);
+	enum coap_eap_err err = rx(&session->sockfd, data, NULL, NULL, NULL, NULL, 0, &code_recv, &type_recv);
 
 	if (code_recv != CoapPDU::COAP_POST){
 		return coap_eap_code_invalid;
@@ -358,16 +425,16 @@ enum coap_eap_err rx_trigger(void *sock, struct byte_array *data)
 	if (err == coap_eap_ok && data->len > 0) {
 		printf("Trigger 0 recibido (%d bytes): %.*s\n", 
 		       data->len, data->len, data->ptr);
-		trigger_received = true;
+		session->trigger_received = true;
 
 		// Validar que el payload cabe en el buffer
-		if (data->len >= sizeof(next_uri)) {
+		if (data->len >= sizeof(session->next_uri)) {
 			printf("[ERROR] URI demasiado larga\n");
 			return coap_eap_uri_invalid;
 		}
 		
 		// Copiar URI del payload a next_uri
-		snprintf(next_uri, sizeof(next_uri), "%.*s", data->len, data->ptr);
+		snprintf(session->next_uri, sizeof(session->next_uri), "%.*s", data->len, data->ptr);
 		
 	} else { perror("[Error] recv trigger"); }
 
@@ -380,9 +447,9 @@ enum coap_eap_err rx_trigger(void *sock, struct byte_array *data)
  * @param	data buffer donde almacenar el payload recibido
  * @retval	Código de error CoAP-EAP
  */
-enum coap_eap_err rx_ack_n(void *sock, struct byte_array *data)
+enum coap_eap_err rx_ack_n(struct auth_session *session ,struct byte_array *data)
 {
-	printf("--- Esperando ACK nº %d del Initiator... ---\n", msg_counter);
+	printf("--- Esperando ACK nº %d del Initiator... ---\n", session->msg_counter);
 
 	uint16_t r_id = 0;
 	uint32_t r_token = 0;
@@ -390,10 +457,10 @@ enum coap_eap_err rx_ack_n(void *sock, struct byte_array *data)
 	CoapPDU::Code code_recv;
 	CoapPDU::Type type_recv;
 
-	enum coap_eap_err err = rx(sock, data, 
+	enum coap_eap_err err = rx(&session->sockfd, data, 
 							  &r_id, &r_token, 
-							  &r_lenToken, next_uri, 
-							  sizeof(next_uri),
+							  &r_lenToken, session->next_uri, 
+							  sizeof(session->next_uri),
 							  &code_recv,
 							  &type_recv);
 
@@ -405,21 +472,21 @@ enum coap_eap_err rx_ack_n(void *sock, struct byte_array *data)
 	}
 
 	if (err == coap_eap_ok && data->len > 0) {
-		if (r_id != mid) {
+		if (r_id != session->mid) {
 			printf("[ERROR] MID no coincide. Esperado: %u, Recibido: %u\n",
-			       mid, r_id);
+			       session->mid, r_id);
 			return coap_eap_mid_mismatch;
 		}
 		
-		if (r_token != token) {
+		if (r_token != session->token) {
 			printf("[ERROR] Token no coincide. Esperado: %u, Recibido: %u\n",
-			       token , r_token);
+			       session->token , r_token);
 			return coap_eap_token_mismatch;
 		} 
-		token++; 
-		mid++;
+		session->token++; 
+		session->mid++;
 	} else { perror("[Error] recv trigger"); }
-	msg_counter++;
+	session->msg_counter++;
 	return err;
 }
 
@@ -429,7 +496,7 @@ enum coap_eap_err rx_ack_n(void *sock, struct byte_array *data)
  * @param	data buffer donde almacenar el payload recibido
  * @retval	Código de error CoAP-EAP
  */
-enum coap_eap_err rx_changed(void *sock, struct byte_array *data)
+enum coap_eap_err rx_changed(struct auth_session *session ,struct byte_array *data)
 {
 	printf("--- Esperando Changed del Initiator... ---\n");
 
@@ -439,7 +506,7 @@ enum coap_eap_err rx_changed(void *sock, struct byte_array *data)
 	CoapPDU::Code code_recv;
 	CoapPDU::Type type_recv;
 
-	enum coap_eap_err err = rx(sock, data, 
+	enum coap_eap_err err = rx(&session->sockfd, data, 
 							  &r_id, &r_token, 
 							  &r_lenToken, NULL, //no se espera location path en el change 
 							  0,
@@ -454,20 +521,20 @@ enum coap_eap_err rx_changed(void *sock, struct byte_array *data)
 	}
 
 	if (err == coap_eap_ok && data->len > 0) {
-		if (r_id != mid) {
+		if (r_id != session->mid) {
 			printf("[ERROR] MID no coincide. Esperado: %u, Recibido: %u\n",
-			       mid, r_id);
+			       session->mid, r_id);
 			return coap_eap_mid_mismatch;
 		}
 		
-		if (r_token != token) {
+		if (r_token != session->token) {
 			printf("[ERROR] Token no coincide. Esperado: %u, Recibido: %u\n",
-			       token , r_token);
+			       session->token , r_token);
 			return coap_eap_token_mismatch;
 		}
 		
-		token++; 
-		mid++;
+		session->token++; 
+		session->mid++;
 		
 	} else { perror("[Error] recv Changed"); }
 
@@ -486,36 +553,254 @@ static size_t build_eap_request_identity(uint8_t *buf, uint8_t identifier)
 	return 5;  // Total: 5 bytes
 }
 
+struct radius_client_data *init_radius(struct auth_session *session)
+{
+    struct hostapd_radius_servers *conf;
+    conf = (hostapd_radius_servers*)os_zalloc(sizeof(*conf));
+    
+    conf->num_auth_servers = 1;
+    conf->auth_servers = (hostapd_radius_server*)os_zalloc(
+        sizeof(struct hostapd_radius_server));
+    
+    struct hostapd_radius_server *srv = &conf->auth_servers[0];
+    srv->addr.af = AF_INET;
+    inet_aton("127.0.0.1", &srv->addr.u.v4);
+    srv->port = 1812;
+    
+    const char *secret = "testing123";
+    srv->shared_secret = (u8*)os_strdup(secret);
+    srv->shared_secret_len = strlen(secret);
+    
+    conf->auth_server = srv;
+    conf->msg_dumps = 1;
+    session->radius_conf = conf;
+    
+    if (eloop_init()) return NULL;
+    
+    return radius_client_init(NULL, conf);
+}
+
+/**
+ * @brief Extrae y procesa MSK de Access-Accept
+ * @note El MSK se usará para derivar claves OSCORE
+ */
+static void extract_msk(struct radius_msg *msg, struct radius_msg *req,
+                        const u8 *shared_secret, size_t shared_secret_len,
+                        struct auth_session *session)
+{
+    struct radius_ms_mppe_keys *keys;
+    keys = radius_msg_get_ms_keys(msg, req, shared_secret, shared_secret_len);
+    if (keys) {
+        printf("[RADIUS] MSK extraído (%zu bytes)\n", 
+               keys->send_len + keys->recv_len);
+        // TODO: Guardar MSK en session para derivar claves OSCORE
+        os_free(keys->send);
+        os_free(keys->recv);
+        os_free(keys);
+    }
+}
+
+/**
+ * @brief Extrae payload EAP de mensaje RADIUS y lo reenvía al Initiator
+ * @return coap_eap_ok si OK, código de error si falla
+ */
+static enum coap_eap_err forward_eap_to_initiator(struct radius_msg *msg, 
+                                                   struct auth_session *session)
+{
+    struct wpabuf *eap = radius_msg_get_eap(msg);
+    if (!eap) {
+        printf("[WARN] Mensaje RADIUS sin payload EAP\n");
+        return coap_eap_invalid_payload;
+    }
+    
+    byte_array txdata = {
+        .len = wpabuf_len(eap),
+        .ptr = (uint8_t*)wpabuf_head(eap)
+    };
+    
+    printf("[RADIUS→CoAP] Reenviando paquete EAP (%zu bytes)\n", txdata.len);
+    enum coap_eap_err err = tx_n(session, &txdata);
+    wpabuf_free(eap);
+    
+    return err;
+}
+
+
+/**
+ * @brief Callback invocado cuando llega una respuesta RADIUS
+ * @return RADIUS_RX_QUEUED si OK, RADIUS_RX_INVALID_AUTHENTICATOR si falla
+ */
+static RadiusRxResult
+receive_radius(struct radius_msg *msg, struct radius_msg *req,
+               const u8 *shared_secret, size_t shared_secret_len,
+               void *data)
+{
+    struct auth_session *session = (auth_session*)data;
+    struct radius_hdr *hdr = radius_msg_get_hdr(msg);
+    
+    // Verificar autenticidad
+    if (radius_msg_verify(msg, shared_secret, shared_secret_len, req, 1)) {
+        printf("[ERROR] RADIUS authenticator inválido\n");
+        return RADIUS_RX_INVALID_AUTHENTICATOR;
+    }
+    
+    // Guardar mensaje para referencia (ej: copiar State)
+    radius_msg_free(session->last_recv_radius);
+    session->last_recv_radius = msg;
+    
+    // Procesar según tipo de respuesta
+    switch (hdr->code) {
+        case RADIUS_CODE_ACCESS_ACCEPT:
+            printf("[RADIUS] Access-Accept recibido\n");
+            session->radius_access_accept_received = 1;
+            extract_msk(msg, req, shared_secret, shared_secret_len, session);
+            break;
+            
+        case RADIUS_CODE_ACCESS_REJECT:
+            printf("[RADIUS] Access-Reject recibido\n");
+            session->radius_access_reject_received = 1;
+            break;
+            
+        case RADIUS_CODE_ACCESS_CHALLENGE:
+            printf("[RADIUS] Access-Challenge recibido\n");
+            break;
+    }
+    
+    // Reenviar EAP al Initiator
+    forward_eap_to_initiator(msg, session);
+    
+    // Terminar loop si autenticación completada
+    if (hdr->code == RADIUS_CODE_ACCESS_ACCEPT ||
+        hdr->code == RADIUS_CODE_ACCESS_REJECT) {
+        eloop_terminate();
+    }
+    
+    return RADIUS_RX_QUEUED;
+}
+
+
+/**
+ * @brief Construye mensaje RADIUS Access-Request con atributos NAS
+ * @return Mensaje RADIUS listo para añadir EAP, o NULL si error
+ */
+static struct radius_msg *build_access_request(struct auth_session *session,
+                                                struct radius_client_data *radius)
+{
+    session->radius_identifier = radius_client_get_id(radius);
+    
+    struct radius_msg *msg = radius_msg_new(RADIUS_CODE_ACCESS_REQUEST,
+                                           session->radius_identifier);
+    if (!msg) return NULL;
+    
+    radius_msg_make_authenticator(msg);
+    
+    // NAS-IP-Address (RFC 2865)
+    radius_msg_add_attr(msg, RADIUS_ATTR_NAS_IP_ADDRESS,
+                       (u8*)&session->own_ip_addr, 4);
+    
+    // Calling-Station-Id: IP del peer (de la global client_addr)
+    char peer_ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &client_addr.sin_addr, peer_ip, sizeof(peer_ip));
+    radius_msg_add_attr(msg, RADIUS_ATTR_CALLING_STATION_ID,
+                       (u8*)peer_ip, strlen(peer_ip));
+    
+    // Atributos de contexto
+    radius_msg_add_attr_int32(msg, RADIUS_ATTR_FRAMED_MTU, 1400);
+    radius_msg_add_attr_int32(msg, RADIUS_ATTR_NAS_PORT_TYPE, 
+                              RADIUS_NAS_PORT_TYPE_IEEE_802_11);
+    radius_msg_add_attr_int32(msg, RADIUS_ATTR_SERVICE_TYPE,
+                              RADIUS_SERVICE_TYPE_FRAMED);
+    
+    return msg;
+}
+
+
+/**
+ * @brief Encapsula paquete EAP en RADIUS Access-Request y lo envía
+ * @return 0 si OK, -1 si error
+ */
+int send_eap_to_radius(const u8 *eap_data, size_t eap_len,
+                       struct auth_session *session,
+                       struct radius_client_data *radius)
+{
+    // Construir mensaje RADIUS con atributos NAS
+    struct radius_msg *msg = build_access_request(session, radius);
+    if (!msg) {
+        printf("[ERROR] No se pudo crear mensaje RADIUS\n");
+        return -1;
+    }
+    
+    // Añadir payload EAP
+    if (!radius_msg_add_eap(msg, eap_data, eap_len)) {
+        printf("[ERROR] No se pudo añadir EAP a RADIUS\n");
+        radius_msg_free(msg);
+        return -1;
+    }
+    
+    // Copiar State si existe (mantiene contexto multi-round)
+    if (session->last_recv_radius) {
+        struct radius_hdr *last_hdr = radius_msg_get_hdr(session->last_recv_radius);
+        if (last_hdr->code == RADIUS_CODE_ACCESS_CHALLENGE) {
+            radius_msg_copy_attr(msg, session->last_recv_radius, RADIUS_ATTR_STATE);
+        }
+    }
+    
+    printf("[CoAP→RADIUS] Enviando Access-Request (ID=%d, EAP=%zu bytes)\n",
+           session->radius_identifier, eap_len);
+    
+    // Enviar (mensaje se libera automáticamente)
+    if (radius_client_send(radius, msg, RADIUS_AUTH, session->peer_mac_addr) < 0) {
+        printf("[ERROR] Fallo al enviar RADIUS\n");
+        return -1;
+    }
+    
+    return 0;
+}
+
 
 int main()
 {
 	/*
-	 *  
+	 *
 	 * Ex. CoAP-EAP
 	 * 
 	 */
 
-	 printf("==== Responder ====\n");
+	 printf("==== Responder CoAP-EAP + RADIUS ====\n");
 	
 	
 	int sockfd;
-	enum coap_eap_err err = start_coap_responder(&sockfd);
+	auth_session session;
 
+	enum coap_eap_err err = start_coap_responder(&sockfd);
+	
 	if ( err != coap_eap_ok){
 		LOG_ERROR(err);
 		return -1;
 	}
 
-	//buffers 
+	init_session(&session, sockfd);
+
+	struct radius_client_data *radius = init_radius(&session);
+    if (!radius) {
+        printf("[ERROR] Fallo al inicializar cliente RADIUS\n");
+        close(sockfd);
+        return -1;
+    }
+
+	// Registrar callback para respuestas RADIUS
+    radius_client_register(radius, RADIUS_AUTH, receive_radius, &session);
+
+	//buffers coap
 	uint8_t tx_buffer[MAXLINE];
 	uint8_t rx_buffer[MAXLINE];
 
 	byte_array txdata = { 0, tx_buffer };
 	byte_array rxdata = { sizeof(rx_buffer), rx_buffer };
-
 	rxdata.len = sizeof(rx_buffer);
-	err = rx_trigger(&sockfd, &rxdata);
 
+	//recib trigger
+	err = rx_trigger(&session ,&rxdata);
 	
 	if (err != coap_eap_ok) {
 		perror("Error: Recibiendo Trigger 0\n");
@@ -523,61 +808,60 @@ int main()
 		return -1;
 	}
 
-	printf("Enviando EAP-Req/Id");
-	uint8_t eap_id = 1;  // Identificador inicial
-	txdata.len = build_eap_request_identity(tx_buffer, eap_id);
-	err = tx_n(&sockfd, &txdata);
-	if (err == coap_eap_ok) printf("Enviado correctamente");
-	err = rx_ack_n(&sockfd, &rxdata);
-
-	/*
-	printf("\n==== INICIANDO INTERCAMBIO CoAP-EAP ====\n");
-
-	for(int i = 1; i < 5 ; i++){
-		
-		sprintf((char *)tx_buffer, "Mensaje %d", msg_counter);
-		txdata.len = strlen((char *)tx_buffer);
-		
-		if (i==4) {
-			sprintf((char *)tx_buffer, "SUCCESS");
-			txdata.len = strlen((char *)tx_buffer);
-			err = tx_success(&sockfd, &txdata);
-		} else {
-			err = tx_n(&sockfd, &txdata);
-		}
-
-		if ( err != coap_eap_ok) { 
-			perror("Error: No se pudo enviar mensaje\n");
-			LOG_ERROR(err);
-			break;
-		}
-
-		rxdata.len = sizeof(rx_buffer);
-
-		if (i==4) {
-			err = rx_changed(&sockfd, &rxdata);
-		} else {
-			err = rx_ack_n(&sockfd, &rxdata);
-		}
-				
-		if (err != 0) {
-			perror("Error recibiendo respuesta\n");
-			LOG_ERROR(err);
-			break;
-		}
-
-
-		if (rxdata.len > 0) {
-			printf("Payload recibido (%d bytes): %.*s\n", 
-			       rxdata.len, rxdata.len, rxdata.ptr);
-		} else {
-			printf("ACK recibido (sin payload)\n");
-		}
-
-		sleep(1);
+	// Enviar EAP-Request/Identity
+    
+	printf("\nEnviando EAP-Request/Identity...\n");
+	txdata.len = build_eap_request_identity(tx_buffer, session.eap_id);
+	err = tx_n(&session, &txdata);
+	if (err != coap_eap_ok) {
+		LOG_ERROR(err);
+		return -1;
 	}
-	printf("\n==== FIN INTERCAMBIO CoAP-EAP ====\n");
-	*/
-	close(sockfd);
-	return 0;
+
+	//reenvío coap-eap/RADIUS
+	printf("\n=== Iniciando loop RADIUS ===\n");
+	while (1) {
+		// Recibir respuesta EAP del Initiator
+		rxdata.len = sizeof(rx_buffer);
+		err = rx_ack_n(&session, &rxdata);
+		if (err != coap_eap_ok) {
+			printf("[ERROR] Fallo al recibir ACK\n");
+			break;
+		}
+
+		printf("[CoAP] Recibido paquete EAP (%zu bytes)\n", rxdata.len);
+
+		// Encapsular y enviar a RADIUS
+		send_eap_to_radius(rxdata.ptr, rxdata.len, &session, radius);
+
+		// Esperar respuesta RADIUS (eloop_run bloquea hasta recibir)
+		eloop_run();
+
+		// Verificar resultado
+		if (session.radius_access_accept_received) {
+			printf("\nAUTENTICACIÓN EXITOSA\n");
+			break;
+		}
+		if (session.radius_access_reject_received) {
+			printf("\nAUTENTICACIÓN RECHAZADA\n");
+			break;
+		}
+	}
+    
+	//limpiar
+    radius_client_deinit(radius);
+    eloop_destroy();
+    if (session.radius_conf) {
+        if (session.radius_conf->auth_servers) {
+            os_free(session.radius_conf->auth_servers->shared_secret);
+            os_free(session.radius_conf->auth_servers);
+        }
+        os_free(session.radius_conf);
+    }
+    radius_msg_free(session.last_recv_radius);
+    close(sockfd);
+    
+    printf("==== Responder finalizado ====\n");
+    return (session.radius_access_accept_received) ? 0 : -1;
+
 }

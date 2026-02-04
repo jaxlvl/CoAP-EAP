@@ -53,6 +53,7 @@ CPP_SOURCES += ../../../externals/cantcoap/cantcoap.cpp
 $(shell mv ../../../externals/compact25519/src/c25519/sha512.c ../../../externals/compact25519/src/c25519/_sha512.c )
 $(shell mv ../../../externals/tinycrypt/lib/source/sha256.c ../../../externals/tinycrypt/lib/source/tc_sha256.c )
 $(shell mv ../hostap_2_11_dev_NO_EAP-EDHOC/src/crypto/sha1.c ../hostap_2_11_dev_NO_EAP-EDHOC/src/crypto/hostap_sha1.c  )
+$(shell mv ../hostap_2_11_dev_NO_EAP-EDHOC/src/crypto/md5.c ../hostap_2_11_dev_NO_EAP-EDHOC/src/crypto/hostap_md5.c  )
 
 C_SOURCES += src/_entropy.c
 C_SOURCES += $(wildcard ../../common/*.c)
@@ -89,10 +90,25 @@ C_SOURCES += $(HOSTAP_PATH)/eap_server/eap_server_methods.c
 C_SOURCES += $(HOSTAP_PATH)/eap_server/eap_server_psk.c
 C_SOURCES += $(HOSTAP_PATH)/eap_server/eap_server_identity.c
 
-C_SOURCES += src/hostap_stubs.c
+# === RADIUS CLIENT (para integración con FreeRADIUS) ===
+C_SOURCES += $(HOSTAP_PATH)/radius/radius.c
+C_SOURCES += $(HOSTAP_PATH)/radius/radius_client.c
+C_SOURCES += $(HOSTAP_PATH)/utils/eloop.c
+C_SOURCES += $(HOSTAP_PATH)/utils/ip_addr.c
 
-# EAP server callbacks for hostAP integration
-#C_SOURCES += src/eap_server_callbacks.c
+# MD5 para RADIUS (Message-Authenticator, Response-Authenticator)
+C_SOURCES += $(HOSTAP_PATH)/crypto/hostap_md5.c
+C_SOURCES += $(HOSTAP_PATH)/crypto/md5-internal.c
+C_SOURCES += $(HOSTAP_PATH)/crypto/md4-internal.c
+
+# DES para MS-MPPE keys (extracción de MSK desde Access-Accept)
+C_SOURCES += $(HOSTAP_PATH)/crypto/des-internal.c
+C_SOURCES += $(HOSTAP_PATH)/crypto/ms_funcs.c
+
+C_SOURCES += $(HOSTAP_PATH)/crypto/rc4.c
+
+
+
 
 # === HOSTAP SOURCES ===
 
@@ -127,6 +143,9 @@ C_INCLUDES += -I$(HOSTAP_PATH)/crypto
 C_INCLUDES += -I$(HOSTAP_PATH)/eap_common
 C_INCLUDES += -I$(HOSTAP_PATH)/eap_server
 C_INCLUDES += -I$(HOSTAP_PATH)/common
+
+# Radius
+C_INCLUDES += -I$(HOSTAP_PATH)/radius
 
 # Crypto engine dependent includes
 ifeq ($(findstring COMPACT25519,$(CRYPTO_ENGINE)),COMPACT25519) 
