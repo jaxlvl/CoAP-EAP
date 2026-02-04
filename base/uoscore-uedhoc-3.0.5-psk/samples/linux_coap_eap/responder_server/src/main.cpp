@@ -663,11 +663,9 @@ receive_radius(struct radius_msg *msg, struct radius_msg *req,
             
         case RADIUS_CODE_ACCESS_CHALLENGE:
             printf("[RADIUS] Access-Challenge recibido\n");
+			eloop_terminate();
             break;
     }
-    
-    // Reenviar EAP al Initiator
-    forward_eap_to_initiator(msg, session);
     
     // Terminar loop si autenticación completada
     if (hdr->code == RADIUS_CODE_ACCESS_ACCEPT ||
@@ -837,6 +835,9 @@ int main()
 		// Esperar respuesta RADIUS (eloop_run bloquea hasta recibir)
 		eloop_run();
 
+		// Reenviar EAP al Initiator
+    	forward_eap_to_initiator(session.last_recv_radius, &session);
+
 		// Verificar resultado
 		if (session.radius_access_accept_received) {
 			printf("\nAUTENTICACIÓN EXITOSA\n");
@@ -846,6 +847,7 @@ int main()
 			printf("\nAUTENTICACIÓN RECHAZADA\n");
 			break;
 		}
+		
 	}
     
 	//limpiar

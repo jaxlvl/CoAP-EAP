@@ -68,6 +68,8 @@ struct coap_eap_session {
     //URIs dinámicas
     char next_uri[64];           // URI para próximo mensaje (/a/eap/N)
     uint32_t msg_counter;        // Contador de mensajes: 1, 2, 3...
+
+	bool eap_completed;
 };
 
 
@@ -122,6 +124,8 @@ static enum coap_eap_err start_coap_initiator(coap_eap_session * session)
     
     // Respuesta no está lista
     session->ready = false;
+
+	session->eap_completed=false;
 
 	return coap_eap_ok;
 }
@@ -420,32 +424,47 @@ int main()
 		return -1;
 	}
 
-	printf("Esperando mensaje\n");
+	while (!session.eap_completed){
+		rxdata.len = sizeof(rx_buffer);
+		err = rx(&session, &rxdata);
 
-	err = rx(&session, &rxdata);
+		if(err != coap_eap_ok || rxdata.len <= 0) {
+			perror("Error: Al recibir la respuesta\n");
+			LOG_ERROR(err);
+			return -1;
+		}
 
-	if(err != coap_eap_ok || rxdata.len <= 0) {
-		perror("Error: Al recibir la respuesta\n");
-		LOG_ERROR(err);
-		return -1;
+		printf("Mensaje recibido\n");
+		eapReq = TRUE;
+		eap_peer_sm_step(rxdata.ptr);
+
+		if (eapSuccess || eapFail) {
+            printf("\n==== EAP-%s ====\n", eapSuccess ? "SUCCESS" : "FAILURE");
+			if (eapKeyAvailable) {
+				printf("MSK disponible!\n");
+			}
+			txdata.len = 0;
+			tx_changed(&session, &txdata);
+			session.eap_completed = true;
+			continue;
+       }
+
+		if (eapResp){
+			printf("Respuesta preparada\n");
+
+			uint16_t resp_len = NTOHS(((struct eap_msg*) eapRespData)->length);
+			txdata.ptr = eapRespData;
+			txdata.len = resp_len;
+
+			err = tx_n(&session, &txdata);
+			eapResp = FALSE;
+
+			if(err==coap_eap_ok) printf("Mensaje enviado correctamente!\n");
+		}
 	}
+	
 
-	printf("Mensaje recibido\n");
-	eapReq = TRUE;
-	eap_peer_sm_step(rxdata.ptr);
-
-	if (eapResp){
-		printf("Respuesta preparada\n");
-
-		uint16_t resp_len = NTOHS(((struct eap_msg*) eapRespData)->length);
-		txdata.ptr = eapRespData;
-		txdata.len = resp_len;
-
-		err = tx_n(&session, &txdata);
-		eapReq = FALSE;
-
-		if(err==coap_eap_ok) printf("Mensaje enviado correctamente!\n");
-	}
+	
 
 	/*
 	for(int i = 1 ; i < 5; i++){

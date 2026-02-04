@@ -88,8 +88,6 @@
 #	Reply-Message := "Hello, %{User-Name}"
 #
 
-# Usuario para EAP-PSK (16 bytes hex = 128 bits)
-client    EAP-PSK-Key := 0x06b4be19da289f475aa46a33cb793029
 
 #
 # This is an entry for a user with a space in their name.
