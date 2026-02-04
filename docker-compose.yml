@@ -1,8 +1,9 @@
 services:
   h1:
-    build: ./
+    build:
+      dockerfile: Dockerfile
     volumes: 
-      - ./base:/home/uedhoc
+      - ./base/uoscore-uedhoc-3.0.5-psk:/home/uedhoc
     hostname: h1
     cap_add:
       - SYS_ADMIN
@@ -11,17 +12,19 @@ services:
         common_net:
             ipv4_address: 192.168.56.101
 
-  #h2:
-  #  build: ./
-  #  volumes: 
-  #    - ./base:/home/uedhoc
-  #  hostname: h2
-  #  cap_add:
-  #    - SYS_ADMIN
-  #    - NET_ADMIN
-  #  networks:
-  #      common_net:
-  #          ipv4_address: 192.168.56.102
+  freeradius:
+    build:
+      dockerfile: Dockerfile.freeradius
+    volumes: 
+      - ./base/freeRADIUS:/home/freeradius
+    hostname: freeradius
+    cap_add:
+      - SYS_ADMIN
+      - NET_ADMIN
+    networks:
+        common_net:
+            ipv4_address: 192.168.56.102
+
 
 networks:
   common_net:

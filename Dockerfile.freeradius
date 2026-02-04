@@ -1,0 +1,14 @@
+FROM ubuntu:latest
+ 
+ENV SRC_PATH /home/freeradius
+WORKDIR $SRC_PATH
+ 
+RUN apt-get update && \
+    apt-get install -y build-essential make nano vim tcpdump gdb \
+    libtalloc-dev libssl-dev libnl-3-dev libdbus-1-dev \
+    libnl-genl-3-dev libnl-route-3-dev \
+    iputils-ping net-tools procps
+
+COPY ./base/freeRADIUS/openssl.cnf /etc/ssl/openssl.cnf
+
+CMD tail -f /dev/null

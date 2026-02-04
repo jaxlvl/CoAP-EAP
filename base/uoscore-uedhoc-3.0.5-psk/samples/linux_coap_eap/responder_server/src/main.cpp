@@ -120,7 +120,7 @@ void init_session(struct auth_session *session, int sockfd)
 	session->last_recv_radius = NULL;
 
 	// IP propia del NAS
-	inet_aton("127.0.0.1", &session->own_ip_addr);
+	inet_aton("192.168.56.101", &session->own_ip_addr);
 
 	// Flags de resultado RADIUS
 	session->radius_access_accept_received = 0;
@@ -564,10 +564,10 @@ struct radius_client_data *init_radius(struct auth_session *session)
     
     struct hostapd_radius_server *srv = &conf->auth_servers[0];
     srv->addr.af = AF_INET;
-    inet_aton("127.0.0.1", &srv->addr.u.v4);
+    inet_aton("192.168.56.102", &srv->addr.u.v4);
     srv->port = 1812;
     
-    const char *secret = "testing123";
+    const char *secret = "c04p-34p";
     srv->shared_secret = (u8*)os_strdup(secret);
     srv->shared_secret_len = strlen(secret);
     

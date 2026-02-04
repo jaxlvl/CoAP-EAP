@@ -1,0 +1,1 @@
+skipping (requires libmysqlclient || libmysqlclient_r mysql.h)
