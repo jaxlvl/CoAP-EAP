@@ -148,7 +148,7 @@ void update_uri_session(coap_eap_session *session){
  * @retval	código de error CoAP-EAP
  */
 enum coap_eap_err tx(void *sock, struct byte_array *data, CoapPDU::Type coapType, 
-		CoapPDU::Code coapCode, uint16_t mid, uint32_t *token, uint8_t* location_path, char *uri, bool add_no_response, bool isCoaoEAP)
+		CoapPDU::Code coapCode, uint16_t mid, uint32_t *token, uint8_t* location_path, char *uri, bool add_no_response, bool isCoapEAP)
 {
 
 	if (!sock || !data) {
@@ -162,7 +162,7 @@ enum coap_eap_err tx(void *sock, struct byte_array *data, CoapPDU::Type coapType
 	pdu->setType(coapType);
 	pdu->setCode(coapCode);
 	pdu->setMessageID(mid);
-	if(isCoaoEAP) pdu->setContentFormat((CoapPDU::ContentFormat)269);  // application/coap-eap
+	if(isCoapEAP) pdu->setContentFormat((CoapPDU::ContentFormat)269);  // application/coap-eap
 
 	if(token!=NULL){
 		if (pdu->setToken((uint8_t *)token,  sizeof(*token))!=0){
@@ -193,9 +193,11 @@ enum coap_eap_err tx(void *sock, struct byte_array *data, CoapPDU::Type coapType
 		}
 	}
 
-	if (pdu->setPayload(data->ptr, data->len) != 0) {
-		delete pdu;
-		return coap_eap_invalid_payload;
+	if(data->len > 0){ //si len ==0, no se establece payload, establecerlo a 0 devuelve 1 y falla
+		if (pdu->setPayload(data->ptr, data->len) != 0) {
+			delete pdu;
+			return coap_eap_invalid_payload;
+		}
 	}
 
 
@@ -396,6 +398,7 @@ int main()
 
 	enum coap_eap_err err;
 	coap_eap_session session;
+	struct eap_msg *eap; //para comprobar el tipo del req/ID para añadir o leer el CBOR
 
 	err = start_coap_initiator(&session);
 	if ( err != ok){
@@ -419,11 +422,11 @@ int main()
 	err = tx_trigger(&session);
 
 	if (err!=ok) {
-		perror("Error enviando mensaje CoAP\n");
+		perror("Error enviando Trigger0\n");
 		LOG_ERROR(err);
 		return -1;
 	}
-
+	
 	while (!session.eap_completed){
 		rxdata.len = sizeof(rx_buffer);
 		err = rx(&session, &rxdata);
@@ -435,6 +438,18 @@ int main()
 		}
 
 		printf("Mensaje recibido\n");
+
+		if(rxdata.len > 5){//Extraemos RID-C del CBOR 
+			eap = (struct eap_msg*)rxdata.ptr;
+			if (eap->code == REQUEST_CODE && eap->method == IDENTITY){
+				uint8_t *cbor_data = rxdata.ptr + ntohs(eap->length);
+				
+				uint8_t rid_c = cbor_data[3];
+				printf("Recibido RID-C: 0x%02x\n", rid_c);
+			}
+		}
+		
+
 		eapReq = TRUE;
 		eap_peer_sm_step(rxdata.ptr);
 
@@ -444,7 +459,11 @@ int main()
 				printf("MSK disponible!\n");
 			}
 			txdata.len = 0;
-			tx_changed(&session, &txdata);
+			err = tx_changed(&session, &txdata);
+			if (err!=ok) {
+				LOG_ERROR(err);
+				return -1;
+			}
 			session.eap_completed = true;
 			continue;
        }
@@ -456,66 +475,21 @@ int main()
 			txdata.ptr = eapRespData;
 			txdata.len = resp_len;
 
+			eap = (struct eap_msg*)txdata.ptr;
+			if (eap->method == IDENTITY && eap->code == RESPONSE_CODE ){ //si enviamos EAP-Resp/Id, enviamos binario CBOR con RID-I
+				//concatenamos binario CBOR con RID-I directamente.
+				uint8_t cbor_rid_i[] = { 0xA1, 0x03, 0x41, 0x28 };
+				memcpy(txdata.ptr + txdata.len, cbor_rid_i, sizeof(cbor_rid_i));
+				txdata.len += sizeof(cbor_rid_i);
+			}
+
 			err = tx_n(&session, &txdata);
 			eapResp = FALSE;
 
-			if(err==coap_eap_ok) printf("Mensaje enviado correctamente!\n");
+			if(err!=coap_eap_ok) LOG_ERROR(err);
 		}
 	}
 	
-
-	
-
-	/*
-	for(int i = 1 ; i < 5; i++){
-
-		printf("Esperando mensaje %d\n", i);
-
-		rxdata.len = sizeof(rx_buffer); //establecemos el tamaño del buffer de recep al max
-		err = rx(&session, &rxdata);
-
-		if ( err != ok ) {
-			perror("Error: No se pudo recibir respuesta\n");
-			LOG_ERROR(err);
-			break;
-		}
-
-		if(rxdata.len > 0){
-			printf("Payload recibido (%d bytes): %.*s\n", rxdata.len, rxdata.len, rxdata.ptr);
-		} else {
-			printf("Payload vacío\n");
-		}
-		
-		sprintf((char *)tx_buffer, "Ack mensaje %d", i);
-		txdata.len = strlen((char *)tx_buffer);
-        
-		if(i!=4){
-			//Envío mensaje ACK
-			err = tx_n(&session, &txdata);
-
-			if ( err != ok) {
-				perror("Error: No se pudo enviar ACK con piggyback\n");
-				LOG_ERROR(err);
-				break;
-			}
-		} else {
-			//envío change
-			//Envío mensaje ACK
-			err = tx_changed(&session, &txdata);
-
-			if ( err != ok) {
-				perror("Error: No se pudo enviar mensaje Changed\n");
-				LOG_ERROR(err);
-				break;
-			}
-		}
-		
-
-		sleep(1);
-	}
-
-	printf("==== FIN INTERCAMBIO CoAP-EAP ====\n");
-	*/
 	close(session.sockfd);
 	return 0;
 }

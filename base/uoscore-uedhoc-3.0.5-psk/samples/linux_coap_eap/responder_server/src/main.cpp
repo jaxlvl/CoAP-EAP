@@ -29,6 +29,7 @@ extern "C" {
 #include "utils/includes.h"
 #include "utils/common.h"
 #include "eap_common/eap_defs.h"
+#include "eap_common/eap_common.h"
 
 #include "radius/radius.h"
 #include "radius/radius_client.h"
@@ -40,6 +41,7 @@ extern "C" {
 
 #define USE_IPV4
 #define MAXLINE 1024
+
 
 /**
  * @brief Contexto de sesión CoAP-EAP para el Responder (EAP authenticator)
@@ -520,7 +522,7 @@ enum coap_eap_err rx_changed(struct auth_session *session ,struct byte_array *da
 		return coap_eap_bad_request;
 	}
 
-	if (err == coap_eap_ok && data->len > 0) {
+	if (err == coap_eap_ok) {
 		if (r_id != session->mid) {
 			printf("[ERROR] MID no coincide. Esperado: %u, Recibido: %u\n",
 			       session->mid, r_id);
@@ -769,6 +771,8 @@ int main()
 	
 	int sockfd;
 	auth_session session;
+	struct eap_hdr *eap_header;
+	uint16_t eap_length;
 
 	enum coap_eap_err err = start_coap_responder(&sockfd);
 	
@@ -810,6 +814,12 @@ int main()
     
 	printf("\nEnviando EAP-Request/Identity...\n");
 	txdata.len = build_eap_request_identity(tx_buffer, session.eap_id);
+
+	//concatenamos binario CBOR con RID-C directamente.
+	uint8_t cbor_rid_c[] = { 0xA1, 0x02, 0x41, 0x14 };
+	memcpy(tx_buffer + txdata.len, cbor_rid_c, sizeof(cbor_rid_c));
+	txdata.len += sizeof(cbor_rid_c);
+
 	err = tx_n(&session, &txdata);
 	if (err != coap_eap_ok) {
 		LOG_ERROR(err);
@@ -827,10 +837,20 @@ int main()
 			break;
 		}
 
-		printf("[CoAP] Recibido paquete EAP (%zu bytes)\n", rxdata.len);
+		eap_header = (struct eap_hdr*)rxdata.ptr;
+		if (eap_header->code == EAP_CODE_RESPONSE){
+			uint8_t eap_type = rxdata.ptr[sizeof(struct eap_hdr)];
+			if(eap_type == EAP_TYPE_IDENTITY){
+				// El CBOR viene después del header (4 bytes) + type (1 byte)
+				uint8_t *cbor_data = rxdata.ptr + htons(eap_header->length);
+				uint8_t rid_i = cbor_data[3];
+				printf("Recibido RID-I: 0x%02x\n", rid_i);
+			}
+		}
 
+		eap_length = ntohs(eap_header->length);
 		// Encapsular y enviar a RADIUS
-		send_eap_to_radius(rxdata.ptr, rxdata.len, &session, radius);
+		send_eap_to_radius(rxdata.ptr, eap_length, &session, radius);
 
 		// Esperar respuesta RADIUS (eloop_run bloquea hasta recibir)
 		eloop_run();
@@ -849,6 +869,15 @@ int main()
 		}
 		
 	}
+
+	//Esperando changed CoAP
+	rxdata.len = sizeof(rx_buffer);
+	err = rx_changed(&session, &rxdata);
+	if (err != coap_eap_ok) {
+		LOG_ERROR(err);
+		return -1;
+	}
+	printf("Changed recivido!");
     
 	//limpiar
     radius_client_deinit(radius);
