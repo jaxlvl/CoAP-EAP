@@ -21,10 +21,11 @@
 #include <unistd.h>
 
 extern "C" {
-//#include "oscore.h"
+#include "oscore.h"
 #include "edhoc.h"
 #include "sock.h"
 #include "eap-peer.h"
+#include "common/crypto_wrapper.h"
 }
 #include "cantcoap.h"
 #include <COAP_EAP_ERROR.h>
@@ -33,7 +34,7 @@ extern "C" {
 #define USE_IPV4
 #define MAXLINE 1024
 static char COAP_EAP_URI[] = ".well-known/coap-eap";
-
+struct context c_peer;
 
 //código de opción de acuerdo con RFC
 #define COAP_OPTION_NO_RESPONSE 258
@@ -70,6 +71,11 @@ struct coap_eap_session {
     uint32_t msg_counter;        // Contador de mensajes: 1, 2, 3...
 
 	bool eap_completed;
+
+	//oscore
+	uint8_t rid_c;
+	uint8_t rid_i;
+	bool is_oscore_init;
 };
 
 
@@ -125,7 +131,10 @@ static enum coap_eap_err start_coap_initiator(coap_eap_session * session)
     // Respuesta no está lista
     session->ready = false;
 
-	session->eap_completed=false;
+	session->eap_completed = false;
+	session->is_oscore_init = false;
+
+	session->rid_i = 0x28;
 
 	return coap_eap_ok;
 }
@@ -148,7 +157,8 @@ void update_uri_session(coap_eap_session *session){
  * @retval	código de error CoAP-EAP
  */
 enum coap_eap_err tx(void *sock, struct byte_array *data, CoapPDU::Type coapType, 
-		CoapPDU::Code coapCode, uint16_t mid, uint32_t *token, uint8_t* location_path, char *uri, bool add_no_response, bool isCoapEAP)
+		CoapPDU::Code coapCode, uint16_t mid, uint32_t *token, uint8_t* location_path, char *uri, bool add_no_response, bool isCoapEAP,
+		struct context *c =NULL)
 {
 
 	if (!sock || !data) {
@@ -200,10 +210,27 @@ enum coap_eap_err tx(void *sock, struct byte_array *data, CoapPDU::Type coapType
 		}
 	}
 
+	int sent;
+	if(c!=NULL){
+		uint8_t buf_oscore[512];
+       	uint32_t buf_oscore_len = sizeof(buf_oscore);
 
-	printf("Enviado PDU CoAP:\n\n");
-	pdu->printHuman();
-	int sent = send(*(int *)sock, pdu->getPDUPointer(), pdu->getPDULength(), 0);
+		enum err oscore_err = coap2oscore(pdu->getPDUPointer(), pdu->getPDULength(),
+								buf_oscore, &buf_oscore_len, c );
+		
+		if(oscore_err!=ok) {
+			printf("[OSCORE] Error coap2oscore ha fallado\n");
+			delete pdu;
+			return coap_eap_internal_error;
+		}
+		sent = send(*(int *)sock, buf_oscore, buf_oscore_len, 0);
+		printf("[OSCORe] Mensaje OSCORE enviado\n");
+	} else {
+		printf("Enviando PDU CoAP\n");
+		pdu->printHuman();
+		sent = send(*(int *)sock, pdu->getPDUPointer(), pdu->getPDULength(), 0);
+		
+	}
 
 	delete pdu;
 
@@ -307,14 +334,15 @@ enum coap_eap_err tx_changed(coap_eap_session *session, byte_array *data)
 	printf("\n--- Enviando msg Changed ---\n");
 
 	enum coap_eap_err err = tx(&session->sockfd, data, 
-	                           CoapPDU::COAP_ACKNOWLEDGEMENT,
-	                           CoapPDU::COAP_CHANGED,
-	                           session->mid,
-	                           &session->token,
-	                           NULL,                // No Location-Path
-	                           NULL,        		// no URI
-	                           false,				// Sin No-Response
-							   false);              //sin cont-type coap-eap
+								CoapPDU::COAP_ACKNOWLEDGEMENT,
+								CoapPDU::COAP_CHANGED,
+								session->mid,
+								&session->token,
+								NULL,                // No Location-Path
+								NULL,        		// no URI
+								false,				// Sin No-Response
+								false,              //sin cont-type coap-eap
+								&c_peer);
 
 	if (err == ok) {
 		session->ready=false;
@@ -329,10 +357,12 @@ enum coap_eap_err tx_changed(coap_eap_session *session, byte_array *data)
  * @param data Buffer para almacenar el payload recibido
  * @retval Código de error CoAP-EAP
  */
-enum coap_eap_err rx(coap_eap_session *session, struct byte_array *data)
+enum coap_eap_err rx(coap_eap_session *session, struct byte_array *data, struct context *c=NULL)
 {
 	int b_read = 0;
-	char buffer[MAXLINE]; //buffer temp para recivir PDU
+	uint8_t buffer[MAXLINE]; //buffer temp para recivir PDU
+	uint8_t coap_buf[MAXLINE];
+	uint32_t coap_len = sizeof(coap_buf);
 	CoapPDU *recvPDU;
 	/* receive */
 	b_read = recv(session->sockfd, (char *)buffer, MAXLINE, 0);
@@ -344,7 +374,21 @@ enum coap_eap_err rx(coap_eap_session *session, struct byte_array *data)
 		return coap_eap_endpoint_no_response;
 	}
 
-	recvPDU = new CoapPDU((uint8_t *)buffer, b_read);
+	uint8_t *pdu_ptr = buffer;
+    uint32_t pdu_len = b_read;
+	
+	if(c!=NULL){
+		enum err oscore_err = oscore2coap((uint8_t *)buffer, b_read, coap_buf, &coap_len, c);
+           	if (oscore_err != ok) {
+				printf("[OSCORE] Error oscore2coap\n");
+				return coap_eap_internal_error;
+		   	}
+		   	printf("[OSCORE] Mensaje Oscore recibido y desencriptado");
+		   	pdu_ptr = coap_buf;
+			pdu_len = coap_len;
+	}
+
+	recvPDU = new CoapPDU(pdu_ptr, pdu_len);
 
 	if (!recvPDU->validate()) {
 		delete recvPDU;
@@ -428,8 +472,69 @@ int main()
 	}
 	
 	while (!session.eap_completed){
+		if (eapKeyAvailable && !session.is_oscore_init) {
+			byte_array msk = { .len = 64, .ptr = msk_key };
+			uint8_t master_secret_buf[16];
+			uint8_t master_salt_buf[8];
+			byte_array master_secret = { 16, master_secret_buf };
+			byte_array master_salt = { 8, master_salt_buf };
+
+			// Cipher suite: CBOR array [0] || CBOR array [0]
+			uint8_t cs_cbor[] = { 0x81, 0x00, 0x81, 0x00 };  
+
+			// Info para Master Secret
+			int len = sizeof(cs_cbor) + 29;
+			uint8_t info_ms[len];  // CS + texto
+			memcpy(info_ms, cs_cbor, sizeof(cs_cbor));
+			memcpy(info_ms + sizeof(cs_cbor), "COAP-EAP OSCORE MASTER SECRET", 29);
+			byte_array i_ms = { sizeof(info_ms), info_ms };
+
+			// Info para Master Salt  
+			len = sizeof(cs_cbor) + 27;
+			uint8_t info_salt[len];
+			memcpy(info_salt, cs_cbor, sizeof(cs_cbor));
+			memcpy(info_salt + sizeof(cs_cbor), "COAP-EAP OSCORE MASTER SALT", 27);
+			byte_array i_salt = { sizeof(info_salt), info_salt };
+			
+			if (hkdf_expand(SHA_256, &msk, &i_ms, &master_secret) != ok || 
+				hkdf_expand(SHA_256, &msk, &i_salt, &master_salt) != ok){
+					printf("Error expandiendo claves");
+					return -1;
+			}
+
+			struct oscore_init_params p = {
+				/*master_secret*/
+				master_secret,         // MSK[0..15]
+				/*sender_id */
+				{ 1, &session.rid_c },
+				/*recipient_id*/
+				{ 1, &session.rid_i },
+				/*id_context*/
+				{ 0, NULL },
+				/*master_salt*/
+				master_salt,
+				/*aead_alg*/
+				OSCORE_AES_CCM_16_64_128,
+				/*hkdf*/
+				OSCORE_SHA_256,
+				/*fresh_master_secret_salt*/
+				true,
+			};
+
+			enum err oscore_err = oscore_context_init(&p, &c_peer);
+			if (oscore_err != ok) {
+				printf("[ERROR] Fallo al inicializar OSCORE (code: %d)\n", oscore_err);
+				break;
+			}
+			printf("[OSCORE] Contexto inicializado correctamente\n");
+			session.is_oscore_init=true;
+		}
+			
 		rxdata.len = sizeof(rx_buffer);
-		err = rx(&session, &rxdata);
+		if(session.is_oscore_init){
+			err = rx(&session, &rxdata, &c_peer);
+		} else {err = rx(&session, &rxdata);}
+		
 
 		if(err != coap_eap_ok || rxdata.len <= 0) {
 			perror("Error: Al recibir la respuesta\n");
@@ -439,13 +544,13 @@ int main()
 
 		printf("Mensaje recibido\n");
 
-		if(rxdata.len > 5){//Extraemos RID-C del CBOR 
+		if(rxdata.len > 5){//Extraemos RID-C del CBOR (RID-I del peer)
 			eap = (struct eap_msg*)rxdata.ptr;
 			if (eap->code == REQUEST_CODE && eap->method == IDENTITY){
 				uint8_t *cbor_data = rxdata.ptr + ntohs(eap->length);
 				
-				uint8_t rid_c = cbor_data[3];
-				printf("Recibido RID-C: 0x%02x\n", rid_c);
+				session.rid_c = cbor_data[3];
+				printf("Recibido RID-C: 0x%02x\n", session.rid_c);
 			}
 		}
 		
@@ -455,9 +560,6 @@ int main()
 
 		if (eapSuccess || eapFail) {
             printf("\n==== EAP-%s ====\n", eapSuccess ? "SUCCESS" : "FAILURE");
-			if (eapKeyAvailable) {
-				printf("MSK disponible!\n");
-			}
 			txdata.len = 0;
 			err = tx_changed(&session, &txdata);
 			if (err!=ok) {
@@ -478,7 +580,7 @@ int main()
 			eap = (struct eap_msg*)txdata.ptr;
 			if (eap->method == IDENTITY && eap->code == RESPONSE_CODE ){ //si enviamos EAP-Resp/Id, enviamos binario CBOR con RID-I
 				//concatenamos binario CBOR con RID-I directamente.
-				uint8_t cbor_rid_i[] = { 0xA1, 0x03, 0x41, 0x28 };
+				uint8_t cbor_rid_i[] = { 0xA1, 0x03, 0x41, session.rid_i };
 				memcpy(txdata.ptr + txdata.len, cbor_rid_i, sizeof(cbor_rid_i));
 				txdata.len += sizeof(cbor_rid_i);
 			}

@@ -20,10 +20,10 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <errno.h>
-//#include <byte_array.h>
+
 
 extern "C" {
-//#include "oscore.h"
+#include "oscore.h"
 #include "edhoc.h"
 #include "sock.h"
 #include "utils/includes.h"
@@ -35,6 +35,7 @@ extern "C" {
 #include "radius/radius_client.h"
 #include "utils/wpabuf.h"
 #include "utils/eloop.h"
+#include "common/crypto_wrapper.h"
 }
 #include "cantcoap.h"
 #include <COAP_EAP_ERROR.h>
@@ -42,6 +43,7 @@ extern "C" {
 #define USE_IPV4
 #define MAXLINE 1024
 
+struct context c_auth;
 
 /**
  * @brief Contexto de sesión CoAP-EAP para el Responder (EAP authenticator)
@@ -67,6 +69,14 @@ struct auth_session {
     int radius_access_reject_received;
 	u8 msk[64];        // PMK_LEN = 32, pero MSK puede ser 64
     size_t msk_len;
+
+	//OSCORE
+	uint8_t rid_c;
+	uint8_t rid_i;
+	bool is_oscore_init;
+
+	//CoAP-EAP
+	bool eap_completed;
 };
 
 
@@ -130,6 +140,9 @@ void init_session(struct auth_session *session, int sockfd)
 
 	session->msk_len = 0;
 	memset(session->msk, 0, sizeof(session->msk));
+
+	session->rid_c = 0x14;
+	session->eap_completed = false;
 }
 
 /**
@@ -213,7 +226,7 @@ static enum coap_eap_err extract_location_path(CoapPDU *recvPDU, char *next_uri,
  * @retval	Código de error CoAP-EAP
  */
 enum coap_eap_err tx(void *sock, struct byte_array *data, CoapPDU::Type coapType, 
-       CoapPDU::Code coapCode, uint16_t mid, uint32_t *token, char *uri)
+       CoapPDU::Code coapCode, uint16_t mid, uint32_t *token, char *uri, struct context *c = NULL)
 {
 
 	if (!sock || !data) {
@@ -242,19 +255,40 @@ enum coap_eap_err tx(void *sock, struct byte_array *data, CoapPDU::Type coapType
 		}
 	}
 	
-	if (pdu->setPayload(data->ptr, data->len) != 0) {
-		delete pdu;
-		return coap_eap_invalid_payload;
+	if(data->len > 0){
+		if (pdu->setPayload(data->ptr, data->len) != 0) {
+			delete pdu;
+			return coap_eap_invalid_payload;
+		}
 	}
+	
+	
+	int sent;
+	if(c!=NULL){
+		uint8_t buf_oscore[512];
+       	uint32_t buf_oscore_len = sizeof(buf_oscore);
 
-	printf("Enviado PDU CoAP:\n\n");
-	pdu->printHuman();
-	
-	int sent = sendto(*(int *)sock, pdu->getPDUPointer(), pdu->getPDULength(), 0,
-	                  (struct sockaddr *)&client_addr, client_addr_len);
-	
+		enum err oscore_err = coap2oscore(pdu->getPDUPointer(), pdu->getPDULength(),
+								buf_oscore, &buf_oscore_len, c );
+		
+		
+		if(oscore_err!=ok) {
+			printf("[OSCORE] Error coap2oscore ha fallado\n");
+			delete pdu;
+			return coap_eap_internal_error;
+		}
+		sent = sendto(*(int *)sock, buf_oscore, buf_oscore_len, 0,
+                     (struct sockaddr *)&client_addr, client_addr_len);
+		printf("[OSCORe] Mensaje OSCORE enviado\n");
+	} else {
+		printf("Enviando PDU CoAP\n");
+		pdu->printHuman();
+		sent = sendto(*(int *)sock, pdu->getPDUPointer(), pdu->getPDULength(), 0,
+						(struct sockaddr *)&client_addr, client_addr_len);
+		
+	}
 	delete pdu;
-	
+
 	return sent < 0 ? coap_eap_send_failed: coap_eap_ok;
 }
 
@@ -290,7 +324,7 @@ enum coap_eap_err tx_n(struct auth_session *session,struct byte_array *data)
  * @param data Payload del mensaje
  * @retval Código de error CoAP-EAP
  */
-enum coap_eap_err tx_success(struct auth_session *session,struct byte_array *data)
+enum coap_eap_err tx_success_oscore(struct auth_session *session,struct byte_array *data)
 {
 	if (!session->trigger_received) {
 		printf("[ERROR] No se puede enviar sin haber recibido Trigger 0\n");
@@ -304,7 +338,8 @@ enum coap_eap_err tx_success(struct auth_session *session,struct byte_array *dat
 	                            CoapPDU::COAP_POST,
 	                            session->mid,
 	                            &session->token,
-	                            session->next_uri);
+	                            session->next_uri,
+								&c_auth);
 	
 	return err;
 }
@@ -325,11 +360,13 @@ enum coap_eap_err tx_success(struct auth_session *session,struct byte_array *dat
  */
 enum coap_eap_err rx(void *sock, struct byte_array *data, uint16_t *r_id, 
        uint32_t *r_token, uint8_t *r_lenToken, char *next_uri, 
-	   size_t size_uri_buff, CoapPDU::Code *code_recv,CoapPDU::Type *type_recv)
+	   size_t size_uri_buff, CoapPDU::Code *code_recv,CoapPDU::Type *type_recv, struct context *c = NULL)
 {
 	int b_read = 0;
-	char buffer[MAXLINE]; //buffer temp para recibir PDU
+	uint8_t buffer[MAXLINE]; //buffer temp para recibir PDU
 	CoapPDU *recvPDU;
+	uint8_t coap_buf[MAXLINE];
+	uint32_t coap_len = sizeof(coap_buf);
 	
 	// Preparar para recibir desde cualquier cliente 
 	client_addr_len = sizeof(client_addr);
@@ -339,15 +376,25 @@ enum coap_eap_err rx(void *sock, struct byte_array *data, uint16_t *r_id,
 	b_read = recvfrom(*(int *)sock, (char *)buffer, MAXLINE, 0,
 	             (struct sockaddr *)&client_addr, &client_addr_len);
 	
-	if (b_read < 0) {
-		return coap_eap_recv_failed;
-	}
+	if (b_read < 0) { return coap_eap_recv_failed; }
 	
-	if (b_read == 0) {
-		return coap_eap_endpoint_no_response;
+	if (b_read == 0) { return coap_eap_endpoint_no_response; }
+
+	uint8_t *pdu_ptr = buffer;
+    uint32_t pdu_len = b_read;
+	
+	if(c!=NULL){
+		enum err oscore_err = oscore2coap((uint8_t *)buffer, b_read, coap_buf, &coap_len, c);
+           	if (oscore_err != ok) {
+				printf("[OSCORE] Error oscore2coap\n");
+				return coap_eap_internal_error;
+		   	}
+		   	printf("[OSCORE] Mensaje Oscore recibido y desencriptado");
+		   	pdu_ptr = coap_buf;
+			pdu_len = coap_len;
 	}
 
-	recvPDU = new CoapPDU((uint8_t *)buffer, b_read);
+	recvPDU = new CoapPDU(pdu_ptr, pdu_len);
 
 	if (!recvPDU->validate()) {
 		delete recvPDU;
@@ -513,7 +560,9 @@ enum coap_eap_err rx_changed(struct auth_session *session ,struct byte_array *da
 							  &r_lenToken, NULL, //no se espera location path en el change 
 							  0,
 							  &code_recv,
-							  &type_recv);
+							  &type_recv,
+							  &c_auth);
+	
 
 	if (code_recv != CoapPDU::COAP_CHANGED){
 		return coap_eap_code_invalid;
@@ -593,9 +642,14 @@ static void extract_msk(struct radius_msg *msg, struct radius_msg *req,
     struct radius_ms_mppe_keys *keys;
     keys = radius_msg_get_ms_keys(msg, req, shared_secret, shared_secret_len);
     if (keys) {
+
+		// Reconstruir MSK: send_key (32B) || recv_key (32B) = 64B
+        memcpy(session->msk, keys->recv, 32);
+        memcpy(session->msk + 32, keys->send, 32);
+        session->msk_len = 64;
+
         printf("[RADIUS] MSK extraído (%zu bytes)\n", 
                keys->send_len + keys->recv_len);
-        // TODO: Guardar MSK en session para derivar claves OSCORE
         os_free(keys->send);
         os_free(keys->recv);
         os_free(keys);
@@ -621,7 +675,12 @@ static enum coap_eap_err forward_eap_to_initiator(struct radius_msg *msg,
     };
     
     printf("[RADIUS→CoAP] Reenviando paquete EAP (%zu bytes)\n", txdata.len);
-    enum coap_eap_err err = tx_n(session, &txdata);
+    enum coap_eap_err err;
+	if(session->is_oscore_init){
+		err = tx_success_oscore(session, &txdata);
+	} else {
+		tx_n(session, &txdata);
+	}
     wpabuf_free(eap);
     
     return err;
@@ -816,7 +875,7 @@ int main()
 	txdata.len = build_eap_request_identity(tx_buffer, session.eap_id);
 
 	//concatenamos binario CBOR con RID-C directamente.
-	uint8_t cbor_rid_c[] = { 0xA1, 0x02, 0x41, 0x14 };
+	uint8_t cbor_rid_c[] = { 0xA1, 0x02, 0x41, session.rid_c };
 	memcpy(tx_buffer + txdata.len, cbor_rid_c, sizeof(cbor_rid_c));
 	txdata.len += sizeof(cbor_rid_c);
 
@@ -828,7 +887,7 @@ int main()
 
 	//reenvío coap-eap/RADIUS
 	printf("\n=== Iniciando loop RADIUS ===\n");
-	while (1) {
+	while (!session.eap_completed) {
 		// Recibir respuesta EAP del Initiator
 		rxdata.len = sizeof(rx_buffer);
 		err = rx_ack_n(&session, &rxdata);
@@ -842,9 +901,9 @@ int main()
 			uint8_t eap_type = rxdata.ptr[sizeof(struct eap_hdr)];
 			if(eap_type == EAP_TYPE_IDENTITY){
 				// El CBOR viene después del header (4 bytes) + type (1 byte)
-				uint8_t *cbor_data = rxdata.ptr + htons(eap_header->length);
-				uint8_t rid_i = cbor_data[3];
-				printf("Recibido RID-I: 0x%02x\n", rid_i);
+				uint8_t *cbor_data = rxdata.ptr + ntohs(eap_header->length);
+				session.rid_i = cbor_data[3];
+				printf("Recibido RID-I: 0x%02x\n", session.rid_i);
 			}
 		}
 
@@ -855,18 +914,76 @@ int main()
 		// Esperar respuesta RADIUS (eloop_run bloquea hasta recibir)
 		eloop_run();
 
-		// Reenviar EAP al Initiator
-    	forward_eap_to_initiator(session.last_recv_radius, &session);
-
 		// Verificar resultado
 		if (session.radius_access_accept_received) {
+			byte_array msk = { session.msk_len, session.msk };
+			uint8_t master_secret_buf[16];
+			uint8_t master_salt_buf[8];
+			byte_array master_secret = { 16, master_secret_buf };
+			byte_array master_salt = { 8, master_salt_buf };
+
+			// Cipher suite: CBOR array [0] || CBOR array [0]
+			uint8_t cs_cbor[] = { 0x81, 0x00, 0x81, 0x00 };  
+
+			// Info para Master Secret
+			int len = sizeof(cs_cbor) + 29;
+			uint8_t info_ms[len];  // CS + texto
+			memcpy(info_ms, cs_cbor, sizeof(cs_cbor));
+			memcpy(info_ms + sizeof(cs_cbor), "COAP-EAP OSCORE MASTER SECRET", 29);
+			byte_array i_ms = { sizeof(info_ms), info_ms };
+
+			// Info para Master Salt  
+			len = sizeof(cs_cbor) + 27;
+			uint8_t info_salt[len];
+			memcpy(info_salt, cs_cbor, sizeof(cs_cbor));
+			memcpy(info_salt + sizeof(cs_cbor), "COAP-EAP OSCORE MASTER SALT", 27);
+			byte_array i_salt = { sizeof(info_salt), info_salt };
+			
+			
+			if (hkdf_expand(SHA_256, &msk, &i_ms, &master_secret) != ok || 
+				hkdf_expand(SHA_256, &msk, &i_salt, &master_salt) != ok){
+					printf("Error expandiendo claves");
+					return -1;
+			}
+			
 			printf("\nAUTENTICACIÓN EXITOSA\n");
-			break;
+
+			struct oscore_init_params p = {
+				/*master_secret*/
+				master_secret,         // MSK[0..15]
+				/*sender_id */
+				{ 1, &session.rid_i },
+				/*recipient_id*/
+				{ 1, &session.rid_c },
+				/*id_context*/
+				{ 0, NULL },
+				/*master_salt*/
+				master_salt,
+				/*aead_alg*/
+				OSCORE_AES_CCM_16_64_128,
+				/*hkdf*/
+				OSCORE_SHA_256,
+				/*fresh_master_secret_salt*/
+				true,
+			};
+
+			enum err oscore_err = oscore_context_init(&p, &c_auth);
+
+			if (oscore_err != ok) {
+				printf("[ERROR] Fallo al inicializar OSCORE (code: %d)\n", oscore_err);
+				break;
+			}
+			printf("[OSCORE] Contexto inicializado correctamente\n");
+			session.is_oscore_init = true;
+			session.eap_completed = true;
+
 		}
 		if (session.radius_access_reject_received) {
 			printf("\nAUTENTICACIÓN RECHAZADA\n");
-			break;
+			session.eap_completed = true;
 		}
+		// Reenviar EAP al Initiator
+    	forward_eap_to_initiator(session.last_recv_radius, &session);
 		
 	}
 
