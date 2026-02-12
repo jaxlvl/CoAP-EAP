@@ -1,5 +1,8 @@
 #ifndef COAP_EAP_ERROR_H
 #define COAP_EAP_ERROR_H
+
+#include <stdint.h>
+
 #define DEBUG_ERROR_STRINGS
 
 enum coap_eap_err {
