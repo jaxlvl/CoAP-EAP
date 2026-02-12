@@ -45,6 +45,8 @@ OPT = -Og
 # CPP sources
 CPP_SOURCES += src/main.cpp
 CPP_SOURCES += ../../../externals/cantcoap/cantcoap.cpp
+CPP_SOURCES += ../coap_eap_transport.cpp
+CPP_SOURCES += ../coap_eap_oscore.cpp
 
 # C sources 
 # rename files avaible with the same name in diferent libraries

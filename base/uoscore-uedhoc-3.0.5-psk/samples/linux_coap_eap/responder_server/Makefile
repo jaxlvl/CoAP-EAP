@@ -46,6 +46,9 @@ OPT = -Og
 # CPP sources
 CPP_SOURCES += src/main.cpp
 CPP_SOURCES += ../../../externals/cantcoap/cantcoap.cpp
+CPP_SOURCES += ../coap_eap_transport.cpp
+CPP_SOURCES += ../coap_eap_oscore.cpp
+CPP_SOURCES += src/radius_bridge.cpp
 
 # C sources 
 # rename files avaible with the same name in diferent libraries
@@ -134,7 +137,7 @@ C_INCLUDES += -I../../common/
 C_INCLUDES += -I../../../test_vectors/ 
 C_INCLUDES += -I../../../externals/cantcoap/ 
 C_INCLUDES += -I../../../externals/zcbor/include
-C_INCLUDES += -I../../../samples/linux_coap_eap/ #include para COAP_EAP_ERROR.h 
+C_INCLUDES += -I../../../samples/linux_coap_eap/ #include para COAP_EAP_ERROR.h e interfaces coap-eap 
 
 # === HOSTAP INCLUDES ===
 C_INCLUDES += -I$(HOSTAP_PATH)
