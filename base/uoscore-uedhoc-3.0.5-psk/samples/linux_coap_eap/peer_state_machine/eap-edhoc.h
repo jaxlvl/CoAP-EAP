@@ -2,12 +2,40 @@
 #define EAP_EDHOC_H
 
 #include <stdint.h>
+#include "include.h"
+#include "edhoc_internal.h"
 
-// Estructura de datos para sesión EDHOC
+#define EDHOC_FLAG_S 0x20
+
+#define EAP_EDHOC_LABEL_MSK        4
+#define EAP_EDHOC_LABEL_EMSK       5
+#define EAP_EDHOC_LABEL_METHOD_ID  6
+
+
 struct data_edhoc {
-    uint8_t state;           // Estado interno EDHOC
-    uint8_t msg_count;       // Contador de mensajes
-    // TODO: Añadir campos necesarios EDHOC
+    enum { EDHOC_START, EDHOC_MSG1, EDHOC_MSG3, EDHOC_SUCCESS, EDHOC_FAILURE } state;
+    
+    // Contexto uEDHOC
+    struct edhoc_initiator_context c_i;
+    struct cred_array cred_r_array;
+    struct runtime_context rc;
+    
+    // Claves derivadas
+    struct byte_array PRK_out;         // 32 bytes
+    struct byte_array PRK_exporter;    // 32 bytes
+    struct byte_array c_r;             // Connection ID remoto
+    struct byte_array msk;
+    
+    // Buffers para evitar heap
+    uint8_t prk_out_buf[32];
+    uint8_t prk_exporter_buf[32];
+    uint8_t c_r_buf[C_R_SIZE];
+
+    uint8_t x_buf[32]; // clave privada efímera
+    uint8_t g_x_buf[32]; // clave pública DH efímera
+    
+    // MSK derivada (64 bytes)
+    uint8_t msk_buf[MSK_LENGTH];
 };
 
 // Inicializa el método EAP-EDHOC
