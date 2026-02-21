@@ -115,8 +115,8 @@ LDFLAGS += $(ARCH)
 # CFLAGS
 ##########################################
 #general c flags
-CFLAGS +=  $(ARCH) $(C_DEFS) $(C_INCLUDES) $(OPT) -Wall
-CXXFLAGS +=  $(ARCH) $(C_DEFS) $(C_INCLUDES) $(OPT)
+CFLAGS +=  $(ARCH) $(C_DEFS) $(FEATURES) $(CRYPTO_ENGINE) $(C_INCLUDES) $(OPT) -Wall
+CXXFLAGS +=  $(ARCH) $(C_DEFS) $(FEATURES) $(CRYPTO_ENGINE) $(C_INCLUDES) $(OPT)
 
 # have dubug information
 ifeq ($(DEBUG), 1)
