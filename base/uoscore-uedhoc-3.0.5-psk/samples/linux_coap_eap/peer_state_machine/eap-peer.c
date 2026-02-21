@@ -69,9 +69,9 @@ void eap_peer_sm_step(const uint8_t* msg)
 		memset(eapRespData, 0, EAP_MSG_LEN);
 
 		// * Change this line to use PSK as EAP method instead of EDHOC
-		initMethodEap_psk();
-		// if (edhoc_data == NULL)
-		// 	edhoc_data = initMethodEap_edhoc();
+		//initMethodEap_psk();
+		if (edhoc_data == NULL)
+			edhoc_data = initMethodEap_edhoc();
 
 		eapRestart = FALSE;
 		return;
