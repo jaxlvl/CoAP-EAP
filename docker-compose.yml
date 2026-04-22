@@ -1,5 +1,5 @@
 services:
-  h1:
+  peer:
     build:
       dockerfile: Dockerfile
     volumes: 
@@ -9,7 +9,22 @@ services:
       - SYS_ADMIN
       - NET_ADMIN
     networks:
-        common_net:
+        coap_net:
+            ipv4_address: 10.0.0.21
+
+  authenticator:
+    build:
+      dockerfile: Dockerfile
+    volumes: 
+      - ./base/uoscore-uedhoc-3.0.5-psk:/home/uedhoc
+    hostname: h1
+    cap_add:
+      - SYS_ADMIN
+      - NET_ADMIN
+    networks:
+        coap_net:
+            ipv4_address: 10.0.0.4
+        aaa_net:
             ipv4_address: 192.168.56.101
 
   freeradius:
@@ -22,15 +37,23 @@ services:
       - SYS_ADMIN
       - NET_ADMIN
     networks:
-        common_net:
+        aaa_net:
             ipv4_address: 192.168.56.102
 
 
 networks:
-  common_net:
+  aaa_net:
     driver: bridge
     ipam:
      config:
        - subnet: 192.168.56.0/24
     driver_opts:
-     com.docker.network.bridge.name: common_net
+     com.docker.network.bridge.name: aaa_net
+
+  coap_net:
+    driver: bridge
+    ipam:
+     config:
+       - subnet: 10.0.0.0/24
+    driver_opts:
+     com.docker.network.bridge.name: coap_net
