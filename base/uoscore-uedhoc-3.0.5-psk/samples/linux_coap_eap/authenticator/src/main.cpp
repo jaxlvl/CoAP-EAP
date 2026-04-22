@@ -82,7 +82,7 @@ static enum coap_eap_err start_coap_responder(int *sockfd)
     int err;
 #ifdef USE_IPV4
     struct sockaddr_in servaddr;
-    const char IPV4_SERVADDR[] = { "127.0.0.1" };
+    const char IPV4_SERVADDR[] = { "10.0.0.4" };
     err = sock_init(SOCK_SERVER, IPV4_SERVADDR, IPv4, &servaddr,
                     sizeof(servaddr), sockfd);
 #endif

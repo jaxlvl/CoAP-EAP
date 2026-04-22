@@ -19,7 +19,7 @@ SZ ?= size
 MAKE ?= make
 
 # target
-TARGET = initiator_client
+TARGET = peer
 
 # build path
 BUILD_DIR = build

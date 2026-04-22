@@ -9,7 +9,7 @@
    except according to those terms.
 */
 
-// CoAP-EAP Initiator (EAP Peer)
+// CoAP-EAP - EAP Peer
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -76,7 +76,7 @@ static enum coap_eap_err initiator_init(struct initiator_session *s)
     int err;
 #ifdef USE_IPV4
     struct sockaddr_in servaddr;
-    const char IPV4_SERVADDR[] = { "127.0.0.1" };
+    const char IPV4_SERVADDR[] = { "10.0.0.4" };
     err = sock_init(SOCK_CLIENT, IPV4_SERVADDR, IPv4, &servaddr,
                     sizeof(servaddr), &s->sockfd);
 #endif

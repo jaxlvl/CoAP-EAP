@@ -19,7 +19,7 @@ SZ ?= size
 MAKE ?= make
 
 # target
-TARGET = responder_server
+TARGET = authenticator
 
 # build path
 BUILD_DIR = build
