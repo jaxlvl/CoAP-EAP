@@ -573,7 +573,7 @@ static int mod_session_init_edhoc(void *type_arg, eap_handler_t *handler)
 		if (retval != ok){
 	        	DEBUG_MSG("EAP-EDHOC: uEDHOC error %d.", retval);
         		data->state = FAILURE_I;
-        		return -1; 
+        		return 0; 
 		}
 		
 		DEBUG_MSG("MSG1 generated:");
@@ -622,7 +622,7 @@ static int mod_process_edhoc(void *type_arg, eap_handler_t *handler)
 	
 	if (handler->eap_ds->response->type.length < 1) {
 		DEBUG_MSG("EAP-EDHOC: Invalid message: no Flags octet included");
-		return -1;
+		return 0;
 	} else {
 		flags_received = handler->eap_ds->response->type.data[0];
 		DEBUG_MSG("type.flags:  %d\n",flags_received);
@@ -635,7 +635,7 @@ static int mod_process_edhoc(void *type_arg, eap_handler_t *handler)
 
 		if (handler->eap_ds->response->type.length < 4){
 			DEBUG_MSG("EAP-EDHOC: Invalid message: L flag activated but Length field not included.");
-			return -1;
+			return 0;
 		}
 		
 		memcpy(&msg_total_len, handler->eap_ds->response->type.data, 4);
@@ -667,7 +667,7 @@ static int mod_process_edhoc(void *type_arg, eap_handler_t *handler)
 	
 		if (ROLE_SCHEME == 1){
 			DEBUG_MSG("EAP-EDHOC: Protocol in Role Reverse mode received a Direct mode msg, abort.");
-			return -1;
+			return 0;
 		}
 		
 		rlm_eap_edhoc_t *data = type_arg;
@@ -692,7 +692,7 @@ static int mod_process_edhoc(void *type_arg, eap_handler_t *handler)
 
 			if (data->frag_buffer.len > sizeof(data->rc.msg_buf)){
 				DEBUG_MSG("insufficient space in buffer");
-				return -1;
+				return 0;
 			}
 			
 			memcpy(data->rc.msg.ptr, data->frag_buffer.data, data->frag_buffer.len);
@@ -711,7 +711,7 @@ static int mod_process_edhoc(void *type_arg, eap_handler_t *handler)
 			if (retval != ok){
 				DEBUG_MSG("EAP-EDHOC: uEDHOC error %d.", retval);
 				data->state = FAILURE;
-				return -1; 
+				return 0; 
 			}
 			
 			DEBUG_MSG("MSG2 generated:");
@@ -758,7 +758,7 @@ static int mod_process_edhoc(void *type_arg, eap_handler_t *handler)
 
 			if (data->frag_buffer.len > sizeof(data->rc.msg_buf)){
 				DEBUG_MSG("insufficient space in buffer");
-				return -1;
+				return 0;
 			}
 			
 			memcpy(data->rc.msg.ptr, data->frag_buffer.data, data->frag_buffer.len);
@@ -770,7 +770,7 @@ static int mod_process_edhoc(void *type_arg, eap_handler_t *handler)
 	    		if (retval != ok){
 				DEBUG_MSG("EAP-EDHOC: uEDHOC error %d.", retval);
 				data->state = FAILURE;
-				return -1; 
+				return 0; 
 			}
 			
 			// If MSG3 is processed successfully, we generate and send MSG4.
@@ -784,7 +784,7 @@ static int mod_process_edhoc(void *type_arg, eap_handler_t *handler)
 			if (retval2 != ok){
 				DEBUG_MSG("EAP-EDHOC: uEDHOC error %d.", retval2);
 				data->state = FAILURE;
-				return -1; 
+				return 0; 
 			}
 			
 			DEBUG_MSG("MSG4 generated:");
@@ -893,7 +893,7 @@ static int mod_process_edhoc(void *type_arg, eap_handler_t *handler)
 	else {
 		if (ROLE_SCHEME == 0){
 			DEBUG_MSG("EAP-EDHOC: Protocol in Direct mode received a Role Reverse msg, abort.");
-			return -1;
+			return 0;
 		}
 
 		rlm_eap_edhoc_t_rev *data = type_arg;
@@ -932,7 +932,7 @@ static int mod_process_edhoc(void *type_arg, eap_handler_t *handler)
 
 			if (data->frag_buffer.len > sizeof(data->rc.msg_buf)){
 				DEBUG_MSG("insufficient space in buffer");
-				return -1;
+				return 0;
 			}
 			
 			memcpy(data->rc.msg.ptr, data->frag_buffer.data, data->frag_buffer.len);
@@ -948,7 +948,7 @@ static int mod_process_edhoc(void *type_arg, eap_handler_t *handler)
 			if (retval != ok){
 				DEBUG_MSG("EAP-EDHOC: uEDHOC error %d.", retval);
 				data->state = FAILURE_I;
-				return -1; 
+				return 0; 
 			}
 			
 			DEBUG_MSG("MSG3 generated: ");
