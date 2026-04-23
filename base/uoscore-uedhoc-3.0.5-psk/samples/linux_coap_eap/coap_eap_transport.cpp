@@ -37,7 +37,7 @@ enum coap_eap_err coap_eap_send(int sockfd, struct byte_array *data,
                                 struct sockaddr *dest_addr, socklen_t addr_len,
                                 struct context *oscore_ctx)
 {
-    if (!data || !opts) {
+    if (!opts) {
         return coap_eap_invalid_param;
     }
 
@@ -85,7 +85,7 @@ enum coap_eap_err coap_eap_send(int sockfd, struct byte_array *data,
     }
 
     // Empty payload is valid (len == 0), just don't set it
-    if (data->len > 0) {
+    if (data != NULL && data->len > 0) {
         if (pdu->setPayload(data->ptr, data->len) != 0) {
             delete pdu;
             return coap_eap_invalid_payload;

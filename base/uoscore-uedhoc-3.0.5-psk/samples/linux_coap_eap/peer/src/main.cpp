@@ -42,9 +42,9 @@ static const char *COAP_EAP_URI = COAP_EAP_URI_WELLKNOWN;
 #endif
 
 /**
- * @brief Initiator (EAP peer) session context
+ * @brief EAP peer session context
  */
-struct initiator_session {
+struct peer_session {
     int sockfd;
 
     // Counters for messages we originate
@@ -65,13 +65,13 @@ struct initiator_session {
 };
 
 /**
- * @brief Initialize the initiator session and socket
+ * @brief Initialize the peer session and socket
  */
-static enum coap_eap_err initiator_init(struct initiator_session *s)
+static enum coap_eap_err peer_init(struct peer_session *s)
 {
     if (!s) return coap_eap_invalid_param;
 
-    memset(s, 0, sizeof(struct initiator_session));
+    memset(s, 0, sizeof(struct peer_session));
 
     int err;
 #ifdef USE_IPV4
@@ -100,7 +100,7 @@ static enum coap_eap_err initiator_init(struct initiator_session *s)
     return coap_eap_ok;
 }
 
-static void update_uri(struct initiator_session *s)
+static void update_uri(struct peer_session *s)
 {
     snprintf(s->next_uri, sizeof(s->next_uri), "/a/eap/%u", s->msg_counter);
 }
@@ -108,7 +108,7 @@ static void update_uri(struct initiator_session *s)
 /**
  * @brief Send Trigger 0 (NON POST to .well-known/coap-eap)
  */
-static enum coap_eap_err tx_trigger(struct initiator_session *s)
+static enum coap_eap_err tx_trigger(struct peer_session *s)
 {
     if (!s) return coap_eap_invalid_param;
 
@@ -141,7 +141,7 @@ static enum coap_eap_err tx_trigger(struct initiator_session *s)
 /**
  * @brief Send ACK with EAP response (2.01 Created + Location-Path)
  */
-static enum coap_eap_err tx_ack(struct initiator_session *s,
+static enum coap_eap_err tx_ack(struct peer_session *s,
                                  struct byte_array *data,
                                  const struct coap_msg *recv_msg)
 {
@@ -174,7 +174,7 @@ static enum coap_eap_err tx_ack(struct initiator_session *s,
 /**
  * @brief Send Changed ACK (2.04 Changed, OSCORE protected if available)
  */
-static enum coap_eap_err tx_changed(struct initiator_session *s,
+static enum coap_eap_err tx_changed(struct peer_session *s,
                                      struct byte_array *data,
                                      const struct coap_msg *recv_msg)
 {
@@ -199,9 +199,36 @@ static enum coap_eap_err tx_changed(struct initiator_session *s,
 }
 
 /**
- * @brief Receive a CoAP POST from the responder
+ * @brief Send Unauthorized (4.01 UNAUTHORIZED)
  */
-static enum coap_eap_err initiator_recv(struct initiator_session *s,
+static enum coap_eap_err tx_unauthorized(struct peer_session *s,
+                                     const struct coap_msg *recv_msg)
+{
+    if (!s || !recv_msg) return coap_eap_invalid_param;
+
+    printf("\n--- Sending 4.01 Unauthorized ---\n");
+
+    struct coap_tx_opts opts = {
+        .type = CoapPDU::COAP_ACKNOWLEDGEMENT,
+        .code = CoapPDU::COAP_UNAUTHORIZED, // 4.01
+        .mid  = recv_msg->mid,
+        .token = (uint32_t *)&recv_msg->token,
+        .uri   = NULL,
+        .location_path = NULL,
+        .no_response = false,
+        .content_coap_eap = false,
+    };
+
+    return coap_eap_send(s->sockfd, NULL, &opts, NULL, 0, NULL);
+    
+}
+
+
+
+/**
+ * @brief Receive a CoAP POST from the authenticator
+ */
+static enum coap_eap_err peer_recv(struct peer_session *s,
                                          struct byte_array *data,
                                          struct coap_msg *msg)
 {
@@ -222,13 +249,13 @@ static enum coap_eap_err initiator_recv(struct initiator_session *s,
 
 int main()
 {
-    printf("==== Initiator (EAP Peer) ====\n");
+    printf("==== peer (EAP Peer) ====\n");
 
     enum coap_eap_err err;
-    struct initiator_session session;
+    struct peer_session session;
     struct coap_msg recv_msg;
 
-    err = initiator_init(&session);
+    err = peer_init(&session);
     if (err != coap_eap_ok) {
         LOG_ERROR(err);
         return -1;
@@ -268,9 +295,9 @@ int main()
             session.is_oscore_init = true;
         }
 
-        // Receive message from responder
+        // Receive message from authenticator
         rxdata.len = sizeof(rx_buffer);
-        err = initiator_recv(&session, &rxdata, &recv_msg);
+        err = peer_recv(&session, &rxdata, &recv_msg);
         if (err != coap_eap_ok) {
             printf("[ERROR] Receiving message\n");
             LOG_ERROR(err);
@@ -298,9 +325,11 @@ int main()
         if (eapSuccess || eapFail) {
             printf("\n==== EAP-%s ====\n", eapSuccess ? "SUCCESS" : "FAILURE");
             txdata.len = 0;
-            err = tx_changed(&session, &txdata, &recv_msg);
+            err = eapSuccess ? tx_changed(&session, &txdata, &recv_msg)
+                             : tx_unauthorized(&session, &recv_msg);
             if (err != coap_eap_ok) {
                 LOG_ERROR(err);
+                close(session.sockfd);
                 return -1;
             }
              

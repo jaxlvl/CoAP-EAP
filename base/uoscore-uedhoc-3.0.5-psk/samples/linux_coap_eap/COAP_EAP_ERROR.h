@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-#define DEBUG_ERROR_STRINGS
+//#define DEBUG_ERROR_STRINGS
 
 enum coap_eap_err {
 
@@ -70,7 +70,7 @@ enum coap_eap_err {
  * @brief Convierte error CoAP-EAP a código de respuesta CoAP
  * @param err Código de error interno
  * @return Código CoAP (formato: 0x80 = 4.00, 0x81 = 4.01, etc.)
- * @note Útil para el Responder/Authenticator al enviar respuestas de error
+ * @note Útil para el Authenticator al enviar respuestas de error
  */
 static inline uint8_t coap_eap_error_to_coap_code(enum coap_eap_err err) {
 	switch(err) {

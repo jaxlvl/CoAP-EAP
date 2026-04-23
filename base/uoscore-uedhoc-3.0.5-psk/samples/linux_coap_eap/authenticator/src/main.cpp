@@ -9,7 +9,7 @@
    except according to those terms.
 */
 
-// CoAP-EAP Responder (EAP Authenticator)
+// CoAP-EAP Authenticator
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -34,7 +34,7 @@ extern "C" {
 #include "radius_bridge.h"
 
 #define USE_IPV4
-#define DEBUG_ERROR_STRINGS
+//#define DEBUG_ERROR_STRINGS
 
 #ifdef DEBUG_ERROR_STRINGS
   #define LOG_ERROR(coap_eap_err) \
@@ -45,9 +45,9 @@ extern "C" {
 #endif
 
 /**
- * @brief Responder (EAP Authenticator) session context
+ * @brief Authenticator session context
  */
-struct responder_session {
+struct authenticator_session {
     int sockfd;
 
     // CoAP state
@@ -77,7 +77,7 @@ struct responder_session {
 /**
  * @brief Initialize socket for CoAP server
  */
-static enum coap_eap_err start_coap_responder(int *sockfd)
+static enum coap_eap_err start_coap_authenticator(int *sockfd)
 {
     int err;
 #ifdef USE_IPV4
@@ -100,11 +100,11 @@ static enum coap_eap_err start_coap_responder(int *sockfd)
 }
 
 /**
- * @brief Initialize the responder session
+ * @brief Initialize the authenticator session
  */
-static void responder_init_session(struct responder_session *s, int sockfd)
+static void authenticator_init_session(struct authenticator_session *s, int sockfd)
 {
-    memset(s, 0, sizeof(struct responder_session));
+    memset(s, 0, sizeof(struct authenticator_session));
     s->sockfd = sockfd;
     s->mid = 123;
     s->token = 200;
@@ -115,9 +115,9 @@ static void responder_init_session(struct responder_session *s, int sockfd)
 }
 
 /**
- * @brief Send a CON POST with EAP data to the initiator
+ * @brief Send a CON POST with EAP data to the Peer
  */
-static enum coap_eap_err tx_post(struct responder_session *s,
+static enum coap_eap_err tx_post(struct authenticator_session *s,
                                   struct byte_array *data,
                                   struct context *oscore_ctx)
 {
@@ -148,7 +148,7 @@ static enum coap_eap_err tx_post(struct responder_session *s,
 /**
  * @brief Receive Trigger 0 (NON POST)
  */
-static enum coap_eap_err rx_trigger(struct responder_session *s,
+static enum coap_eap_err rx_trigger(struct authenticator_session *s,
                                      struct byte_array *data)
 {
     printf("--- Waiting for Trigger 0 ---\n");
@@ -181,7 +181,7 @@ static enum coap_eap_err rx_trigger(struct responder_session *s,
 /**
  * @brief Receive ACK n (2.01 Created) from initiator, validate MID/token
  */
-static enum coap_eap_err rx_ack_n(struct responder_session *s,
+static enum coap_eap_err rx_ack_n(struct authenticator_session *s,
                                    struct byte_array *data)
 {
     printf("--- Waiting for ACK %u ---\n", s->msg_counter);
@@ -223,7 +223,7 @@ static enum coap_eap_err rx_ack_n(struct responder_session *s,
 /**
  * @brief Receive Changed ACK (2.04 Changed, OSCORE protected if available)
  */
-static enum coap_eap_err rx_changed(struct responder_session *s,
+static enum coap_eap_err rx_changed(struct authenticator_session *s,
                                      struct byte_array *data)
 {
     printf("--- Waiting for Changed ---\n");
@@ -259,6 +259,45 @@ static enum coap_eap_err rx_changed(struct responder_session *s,
 }
 
 /**
+  * @brief Receive 4.01 Unauthorized ACK from peer (on EAP failure)
+  */
+ static enum coap_eap_err rx_unauthorized(struct authenticator_session *s,
+                                           struct byte_array *data)
+ {
+     printf("--- Waiting for 4.01 Unauthorized ---\n");
+
+     struct coap_msg msg;
+     s->client_addr_len = sizeof(s->client_addr);
+
+     enum coap_eap_err err = coap_eap_recv(s->sockfd, data, &msg,
+                                            (struct sockaddr *)&s->client_addr,
+                                            &s->client_addr_len, NULL);
+     if (err != coap_eap_ok) return err;
+
+     if (msg.code != CoapPDU::COAP_UNAUTHORIZED) return coap_eap_code_invalid;
+     if (msg.type != CoapPDU::COAP_ACKNOWLEDGEMENT) return coap_eap_bad_request;
+
+     if (msg.mid != s->mid) {
+         printf("[ERROR] MID mismatch. Expected: %u, Received: %u\n",
+                s->mid, msg.mid);
+         return coap_eap_mid_mismatch;
+     }
+
+     if (msg.token != s->token) {
+         printf("[ERROR] Token mismatch. Expected: %u, Received: %u\n",
+                s->token, msg.token);
+         return coap_eap_token_mismatch;
+     }
+
+     s->token++;
+     s->mid++;
+
+     return coap_eap_ok;
+ }
+
+
+
+/**
  * @brief Build EAP-Request/Identity packet
  */
 static size_t build_eap_request_identity(uint8_t *buf, uint8_t identifier)
@@ -274,7 +313,7 @@ static size_t build_eap_request_identity(uint8_t *buf, uint8_t identifier)
 /**
  * @brief Forward EAP from RADIUS to initiator via CoAP
  */
-static enum coap_eap_err forward_eap_to_initiator(struct responder_session *s)
+static enum coap_eap_err forward_eap_to_peer(struct authenticator_session *s)
 {
     uint8_t eap_buf[COAP_EAP_MAXLINE];
     uint32_t eap_len = sizeof(eap_buf);
@@ -291,20 +330,20 @@ static enum coap_eap_err forward_eap_to_initiator(struct responder_session *s)
 
 int main()
 {
-    printf("==== Responder (EAP Authenticator) ====\n");
+    printf("==== EAP Authenticator ====\n");
 
     enum coap_eap_err err;
-    struct responder_session session;
+    struct authenticator_session session;
     int sockfd;
 
     // initialization
-    err = start_coap_responder(&sockfd);
+    err = start_coap_authenticator(&sockfd);
     if (err != coap_eap_ok) {
         LOG_ERROR(err);
         return -1;
     }
 
-    responder_init_session(&session, sockfd);
+    authenticator_init_session(&session, sockfd);
 
     err = radius_init(&session.radius,
                               "192.168.56.101",   // NAS IP
@@ -353,7 +392,7 @@ int main()
     
     printf("\n=== Starting RADIUS relay ===\n");
     while (!session.eap_completed) {
-        // Receive EAP response from initiator
+        // Receive EAP response from Peer
         rxdata.len = sizeof(rx_buffer);
         err = rx_ack_n(&session, &rxdata);
         if (err != coap_eap_ok) {
@@ -414,12 +453,12 @@ int main()
         }
 
         // Forward EAP from RADIUS to initiator
-        forward_eap_to_initiator(&session);
+        forward_eap_to_peer(&session);
     }
 
+    rxdata.len = sizeof(rx_buffer);
     //Receive Changed
     if (session.radius.access_accept_received){
-        rxdata.len = sizeof(rx_buffer);
         err = rx_changed(&session, &rxdata);
         if (err != coap_eap_ok) {
             LOG_ERROR(err);
@@ -428,6 +467,15 @@ int main()
             return -1;
         }
         printf("Changed received!\n");
+    } else {
+        err = rx_unauthorized(&session, &rxdata);
+        if (err != coap_eap_ok) {
+            LOG_ERROR(err);
+            radius_cleanup(&session.radius);
+            close(sockfd);
+            return -1;
+        }
+        printf("Unauthorized received.\n");
     }
     
     //Cleanup
