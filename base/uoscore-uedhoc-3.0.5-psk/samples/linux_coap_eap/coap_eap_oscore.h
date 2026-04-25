@@ -30,6 +30,6 @@ extern "C" {
  * @return coap_eap error code
  */
 enum coap_eap_err coap_eap_derive_oscore(const uint8_t *msk, size_t msk_len,
-                                          uint8_t local_rid, uint8_t remote_rid,
+                                          const uint8_t *local_rid, const uint8_t *remote_rid,
                                           struct context *oscore_ctx);
 

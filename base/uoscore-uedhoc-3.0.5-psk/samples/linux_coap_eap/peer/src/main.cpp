@@ -283,18 +283,7 @@ int main()
     }
 
     while (!session.eap_completed) {
-        // Derive OSCORE context once MSK is available
-        if (eapKeyAvailable && !session.is_oscore_init) {
-            err = coap_eap_derive_oscore(msk_key, 64,
-                                          session.rid_local, session.rid_remote,
-                                          &session.oscore_ctx);
-            if (err != coap_eap_ok) {
-                LOG_ERROR(err);
-                break;
-            }
-            session.is_oscore_init = true;
-        }
-
+        
         // Receive message from authenticator
         rxdata.len = sizeof(rx_buffer);
         err = peer_recv(&session, &rxdata, &recv_msg);
@@ -355,6 +344,17 @@ int main()
             eapResp = FALSE;
 
             if (err != coap_eap_ok) LOG_ERROR(err);
+        }
+        // Derive OSCORE context once MSK is available
+        if (eapKeyAvailable && !session.is_oscore_init) {
+            err = coap_eap_derive_oscore(msk_key, 64,
+                                          &session.rid_local, &session.rid_remote,
+                                          &session.oscore_ctx);
+            if (err != coap_eap_ok) {
+                LOG_ERROR(err);
+                break;
+            }
+            session.is_oscore_init = true;
         }
     }
 

@@ -16,10 +16,10 @@ static const uint8_t CS_CBOR[] = { 0x81, 0x00, 0x81, 0x00 };
 #define SALT_LABEL_LEN 27
 
 enum coap_eap_err coap_eap_derive_oscore(const uint8_t *msk, size_t msk_len,
-                                          uint8_t local_rid, uint8_t remote_rid,
+                                          const uint8_t *local_rid, const uint8_t *remote_rid,
                                           struct context *oscore_ctx)
 {
-    if (!msk || !oscore_ctx || msk_len == 0) {
+    if (!msk || !oscore_ctx || !local_rid || !remote_rid || msk_len == 0) {
         return coap_eap_invalid_param;
     }
 
@@ -57,8 +57,8 @@ enum coap_eap_err coap_eap_derive_oscore(const uint8_t *msk, size_t msk_len,
     // Initialize OSCORE context
     struct oscore_init_params p = {
         master_secret,
-        {1, &local_rid},
-        {1, &remote_rid},
+        {1, (uint8_t *)local_rid},
+        {1, (uint8_t *)remote_rid},
         { 0, NULL }, //id_context
         master_salt,
         OSCORE_AES_CCM_16_64_128, //aead_alg

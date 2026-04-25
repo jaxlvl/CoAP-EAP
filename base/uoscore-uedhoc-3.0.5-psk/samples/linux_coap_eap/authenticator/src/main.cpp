@@ -434,8 +434,8 @@ int main()
 
             err = coap_eap_derive_oscore(session.radius.msk,
                                           session.radius.msk_len,
-                                          session.rid_local,
-                                          session.rid_remote,
+                                          &session.rid_local,
+                                          &session.rid_remote,
                                           &session.oscore_ctx);
             if (err != coap_eap_ok) {
                 LOG_ERROR(err);
