@@ -127,7 +127,7 @@ static enum coap_eap_err tx_trigger(struct peer_session *s)
         .uri   = (char *)COAP_EAP_URI,
         .location_path = NULL,
         .no_response = true,
-        .content_coap_eap = false,
+        .content_coap_eap = true,
     };
 
     enum coap_eap_err err = coap_eap_send(s->sockfd, &payload, &opts,

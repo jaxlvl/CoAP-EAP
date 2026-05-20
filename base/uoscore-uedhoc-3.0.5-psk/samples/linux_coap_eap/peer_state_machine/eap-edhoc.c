@@ -15,7 +15,7 @@
  *   TV 5-6: method 3 (Static DH / Static DH)
  *   TV 7:   method 4 (PSK / PSK)
  */
-#define TEST_VECTOR_NUM 7
+#define TEST_VECTOR_NUM 1
 
 static void eap_edhoc_peer_cred_gen(struct data_edhoc *data)
 {
