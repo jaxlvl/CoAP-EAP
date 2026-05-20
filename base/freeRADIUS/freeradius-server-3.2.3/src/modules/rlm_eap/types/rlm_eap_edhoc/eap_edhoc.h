@@ -38,7 +38,7 @@ RCSIDH(eap_edhoc_h, "$Id$")
 #define ORIG
 
 //This variable is only used when ORIG is defined --> There are several p256_v16 test vectors, choose one (select 5 or 6 for method 3, select 7 for PSK auth).
-#define TEST_VECTORS_NUM 7
+#define TEST_VECTORS_NUM 1
 
 //Uncomment this line to activate the PSK derivation after successful authentications: 
 //#define RESUMPTION
