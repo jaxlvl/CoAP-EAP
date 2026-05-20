@@ -1,4 +1,4 @@
-FROM ubuntu:latest
+FROM ubuntu:22.04
  
 ENV SRC_PATH /home/freeradius
 WORKDIR $SRC_PATH
