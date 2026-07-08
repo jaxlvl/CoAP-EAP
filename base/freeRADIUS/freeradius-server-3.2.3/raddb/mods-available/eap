@@ -24,7 +24,7 @@ eap {
 	#  then that EAP type takes precedence over the
 	#  default type configured here.
 	#
-	default_eap_type = EDHOC
+	default_eap_type = psk
 
 	#  A list is maintained to correlate EAP-Response
 	#  packets with EAP-Request packets.  After a
