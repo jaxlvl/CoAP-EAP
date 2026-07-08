@@ -28,6 +28,7 @@ extern "C" {
 }
 #include "coap_eap_transport.h"
 #include "coap_eap_oscore.h"
+#include "coap_eap_cbor.h"
 
 #define USE_IPV4
 
@@ -40,6 +41,52 @@ static const char *COAP_EAP_URI = COAP_EAP_URI_WELLKNOWN;
   #define LOG_ERROR(coap_eap_err) \
     printf("[ERR] (%d)\n", err)
 #endif
+
+/* ------------------------------------------------------------------ */
+/* Cipher Suite negotiation (RFC 9820 Section 6.1)                     */
+/* ------------------------------------------------------------------ */
+
+/** Cipher suites supported by the peer, in order of preference.
+ *  By default only the mandatory-to-implement suite (0).
+ *  To support more suites, just expand this array. */
+static const uint32_t PEER_SUPPORTED_CS[] = { 0 };
+#define PEER_SUPPORTED_CS_COUNT \
+    (sizeof(PEER_SUPPORTED_CS) / sizeof(PEER_SUPPORTED_CS[0]))
+
+/**
+ * @brief Select the cipher suite to use based on what the authenticator
+ *        offered.
+ *
+ * Strategy: scan PEER_SUPPORTED_CS in declared order and return the first
+ * entry that is present in cs_offered. PEER_SUPPORTED_CS is the peer's
+ * preference order, so the first match is the chosen suite.
+ *
+ * @param cs_offered        Array of CS IDs from the authenticator.
+ * @param cs_offered_count  Length of @p cs_offered.
+ * @return                  The chosen CS ID, or UINT32_MAX if there is no
+ *                          intersection (caller should treat as "use default 0"
+ *                          with a warning, not as a fatal error).
+ */
+static uint32_t select_cipher_suite(const uint32_t *cs_offered,
+                                    size_t cs_offered_count)
+{
+    if (!cs_offered || cs_offered_count == 0) {
+        return 0;
+    }
+
+    for (size_t i = 0; i < PEER_SUPPORTED_CS_COUNT; i++) {
+        for (size_t j = 0; j < cs_offered_count; j++) {
+            if (PEER_SUPPORTED_CS[i] == cs_offered[j]) {
+                return PEER_SUPPORTED_CS[i];
+            }
+        }
+    }
+    return UINT32_MAX;
+}
+
+/* ------------------------------------------------------------------ */
+/* Peer session                                                        */
+/* ------------------------------------------------------------------ */
 
 /**
  * @brief EAP peer session context
@@ -60,6 +107,11 @@ struct peer_session {
     uint8_t rid_remote;     // Peer's Recipient ID (received as RID-C)
     bool is_oscore_init;
     struct context oscore_ctx;
+
+    // Cipher suite negotiation
+    uint32_t cs_selected;   // Negotiated cipher suite (0 = default)
+    bool rid_c_received;    // true if RID-C was extracted from CBOR
+    bool cs_negotiated;     // true if auth sent CS-C (peer must respond with CS-I)
 
     bool eap_completed;
 };
@@ -293,15 +345,50 @@ int main()
             break;
         }
 
-        // Extract RID-C from CBOR appended to EAP-Request/Identity
+        // Extract CoAP-EAP_Info from CBOR appended to EAP-Request/Identity
         if (rxdata.len > 5) {
             struct eap_msg *eap = (struct eap_msg *)rxdata.ptr;
-            if (eap->code == REQUEST_CODE && eap->method == IDENTITY) {
-                uint8_t *cbor_data = rxdata.ptr + NTOHS(eap->length);
-                if (cbor_data[0] == 0xA1 && cbor_data[1] == 0x02 &&
-                    cbor_data[2] == 0x41) {
-                    session.rid_remote = cbor_data[3];
-                    printf("Received RID-C: 0x%02x\n", session.rid_remote);
+            uint16_t eap_len = ntohs(eap->length);
+            if (eap->code == REQUEST_CODE && eap->method == IDENTITY &&
+                rxdata.len > eap_len) {
+                uint8_t *cbor_data = rxdata.ptr + eap_len;
+                size_t cbor_len = rxdata.len - eap_len;
+                struct coap_eap_info info;
+                if (coap_eap_parse_info(cbor_data, cbor_len, &info)) {
+                    if (info.rid_c && info.rid_c_len > 0) {
+                        session.rid_remote = info.rid_c[0];
+                        session.rid_c_received = true;
+                        printf("Received RID-C: 0x%02x\n", session.rid_remote);
+                    }
+                    if (info.cs_count > 0) {
+                        /* RFC 9820 Section 6.1: auth sent CS-C.
+                         * The peer MUST respond with CS-I. */
+                        session.cs_selected = select_cipher_suite(
+                            info.cs_data, info.cs_count);
+                        if (session.cs_selected == UINT32_MAX) {
+                            /* Defensive: auth MUST offer 0. If it doesn't,
+                             * assume 0 + warning (don't abort). */
+                            printf("[WARN] No CS intersection (auth may be "
+                                   "non-compliant); using default 0\n");
+                            session.cs_selected = 0;
+                        }
+                        session.cs_negotiated = true;
+                        printf("Negotiated CS: %u (from %zu offered)\n",
+                               session.cs_selected, info.cs_count);
+                    } else {
+                        /* RFC 9820 Section 6.1: auth did NOT send CS-C
+                         * -> default 0. Peer does NOT send CS-I. */
+                        session.cs_selected = 0;
+                        session.cs_negotiated = false;
+                        printf("No CS-C offered; using default 0 "
+                               "(no CS-I sent)\n");
+                    }
+                } else {
+                    /* Malformed CBOR: ABORT. Cannot trust RID-C. */
+                    err = coap_eap_cbor_invalid;
+                    LOG_ERROR(err);
+                    close(session.sockfd);
+                    return -1;
                 }
             }
         }
@@ -328,16 +415,26 @@ int main()
 
         // EAP response ready: send ACK with EAP payload
         if (eapResp) {
-            uint16_t resp_len = NTOHS(((struct eap_msg *)eapRespData)->length);
+            uint16_t resp_len = ntohs(((struct eap_msg *)eapRespData)->length);
             txdata.ptr = eapRespData;
             txdata.len = resp_len;
 
-            // Append RID-I CBOR to EAP-Response/Identity
+            // Append CoAP-EAP_Info CBOR to EAP-Response/Identity
             struct eap_msg *eap = (struct eap_msg *)txdata.ptr;
             if (eap->method == IDENTITY && eap->code == RESPONSE_CODE) {
-                uint8_t cbor_rid_i[] = { 0xA1, 0x03, 0x41, session.rid_local };
-                memcpy(txdata.ptr + txdata.len, cbor_rid_i, sizeof(cbor_rid_i));
-                txdata.len += sizeof(cbor_rid_i);
+                uint32_t cs_selection[1] = { session.cs_selected };
+                uint8_t cbor_buf[COAP_EAP_CBOR_MAX_INFO_LEN];
+                size_t cbor_len = coap_eap_build_info(
+                    cbor_buf, sizeof(cbor_buf),
+                    session.cs_negotiated ? cs_selection : NULL,
+                    session.cs_negotiated ? 1              : 0,
+                    NULL, 0,                                // RID-C: absent
+                    &session.rid_local, 1,                  // RID-I
+                    0);                                     // Lifetime: omit
+                if (cbor_len > 0) {
+                    memcpy(txdata.ptr + txdata.len, cbor_buf, cbor_len);
+                    txdata.len += cbor_len;
+                }
             }
 
             err = tx_ack(&session, &txdata, &recv_msg);
@@ -349,6 +446,7 @@ int main()
         if (eapKeyAvailable && !session.is_oscore_init) {
             err = coap_eap_derive_oscore(msk_key, 64,
                                           &session.rid_local, &session.rid_remote,
+                                          session.cs_selected,
                                           &session.oscore_ctx);
             if (err != coap_eap_ok) {
                 LOG_ERROR(err);
