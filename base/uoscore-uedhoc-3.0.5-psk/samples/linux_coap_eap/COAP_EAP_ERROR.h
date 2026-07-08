@@ -37,6 +37,10 @@ enum coap_eap_err {
 	coap_eap_payload_too_large = 131,     // Payload > 1024 bytes (RFC 9820)
 	coap_eap_payload_empty = 132,         // Payload vacío cuando se esperaba datos
 
+	// ERRORES DE CBOR / NEGOCIACIÓN CS (140-149)
+	coap_eap_cbor_invalid = 140,          // CBOR malformado o inválido
+	coap_eap_cs_invalid = 141,            // CS-I no está en CS-C ofrecido
+
 	// ERRORES DE CONEXIÓN (200-209)
 	coap_eap_connection_failed = 200,     // No se pudo establecer conexión
 	coap_eap_connection_closed = 201,     // Conexión cerrada inesperadamente
@@ -156,6 +160,11 @@ static inline const char* coap_eap_error_to_string(enum coap_eap_err err) {
 			return "Payload too large";
 		case coap_eap_payload_empty: 
 			return "Empty payload";
+
+		case coap_eap_cbor_invalid:
+			return "Invalid CBOR data";
+		case coap_eap_cs_invalid:
+			return "Invalid cipher suite selection";
 			
 		case coap_eap_connection_failed: 
 			return "Connection failed";

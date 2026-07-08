@@ -48,6 +48,7 @@ CPP_SOURCES += src/main.cpp
 CPP_SOURCES += ../../../externals/cantcoap/cantcoap.cpp
 CPP_SOURCES += ../coap_eap_transport.cpp
 CPP_SOURCES += ../coap_eap_oscore.cpp
+CPP_SOURCES += ../coap_eap_cbor.cpp
 CPP_SOURCES += src/radius_bridge.cpp
 
 # C sources 
@@ -205,6 +206,7 @@ CXXFLAGS += -MMD -MP -MF"$(@:%.o=%.d)"
 
 # required for gddl-gen library
 CFLAGS += -DZCBOR_CANONICAL 
+CXXFLAGS += -DZCBOR_CANONICAL
 
 
 

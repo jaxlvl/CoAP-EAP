@@ -47,6 +47,7 @@ CPP_SOURCES += src/main.cpp
 CPP_SOURCES += ../../../externals/cantcoap/cantcoap.cpp
 CPP_SOURCES += ../coap_eap_transport.cpp
 CPP_SOURCES += ../coap_eap_oscore.cpp
+CPP_SOURCES += ../coap_eap_cbor.cpp
 
 # C sources 
 # rename files avaible with the same name in diferent libraries
@@ -130,6 +131,7 @@ CXXFLAGS += -MMD -MP -MF"$(@:%.o=%.d)"
 
 # required for gddl-gen library
 CFLAGS += -DZCBOR_CANONICAL 
+CXXFLAGS += -DZCBOR_CANONICAL
 
 
 
